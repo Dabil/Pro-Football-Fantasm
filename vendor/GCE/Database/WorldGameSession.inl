@@ -3,6 +3,11 @@
 namespace
 {
 constexpr const char *TestProvider = "PFF_GENERIC_QUEUE_TEST";
+bool testIsPostseason(Session &s, std::int64_t fixture)
+{
+    return S::scalar(s.db, "SELECT count(*) FROM WorldScheduledGames WHERE WorldScheduledGameID=? "
+                           "AND StageCode='POSTSEASON'", {fixture}) == 1;
+}
 WorldEditCommit testCommit(Session &s)
 {
     WorldEditCommit r;
@@ -169,6 +174,7 @@ WorldEditResult<WorldTestMatchup> loadFinalTestMatchup(const WorldActor &actor, 
         WorldTestMatchup result;
         result.gameId = game;
         result.fixtureId = std::stoll(fields[5]);
+        result.postseason = testIsPostseason(s, result.fixtureId);
         result.kickoffUtc = fields[7];
         result.awayId = std::stoll(fields[8]);
         result.homeId = std::stoll(fields[9]);
@@ -275,6 +281,7 @@ WorldEditResult<WorldTestMatchup> beginTestMatchup(const WorldActor &actor, std:
         r.windowId = window;
         r.gameId = fixture.integer();
         r.fixtureId = fixture.integer(1);
+        r.postseason = testIsPostseason(s, r.fixtureId);
         r.kickoffUtc = fixture.text(3);
         r.inputHash = fixture.text(5);
         auto fields = admissionInput(s, actor, r.gameId);
@@ -303,13 +310,14 @@ WorldEditResult<WorldTestMatchup> beginTestMatchup(const WorldActor &actor, std:
         r.pbpPath = WorldEditingAccess::path(actor).parent_path() / "PBP" /
                     ("Game-" + std::to_string(r.gameId) + ".pbp");
         require(!std::filesystem::exists(r.pbpPath), WorldEditError::IoError, "Final PBP already exists");
-        r.queuedEvents = testQueuedEvents(s, r.gameId);
+        r.queuedEvents = testQueuedEvents(s, r.gameId, r.postseason ? (std::numeric_limits<int>::max)() : 4500);
         S::Query interrupted(s.db, "SELECT SettingValue FROM WorldSettings WHERE WorldID=? AND SettingKey=?",
                               {s.world, testInterruptionKey(r.gameId)});
         if (interrupted.row())
         {
             r.pauseThrough = std::stoi(interrupted.text());
-            require(selectedGame && r.saved && r.pauseThrough >= r.saved->game.elapsed && r.pauseThrough <= 4500,
+            require(selectedGame && r.saved && r.pauseThrough >= r.saved->game.elapsed &&
+                        r.pauseThrough <= std::int64_t(r.saved->game.elapsed) + r.saved->game.remaining,
                     WorldEditError::IntegrityFailure, "Invalid saved interruption boundary");
             r.interruption = testInterruption(s, r.gameId, r.pauseThrough);
             if (r.interruption)
@@ -352,7 +360,7 @@ void persistBufferedTestStep(Session &s, std::int64_t game, const WorldTestGameS
                              const std::function<std::string(std::string_view)> &taggedOutput = {})
 {
     auto p = supplied;
-    require(s.clockModel && p.generation > 0 && p.period >= 1 && p.period <= 5 && p.remaining >= 0 &&
+    require(s.clockModel && p.generation > 0 && p.period >= 1 && p.remaining >= 0 &&
                 p.remaining <= 900 && p.elapsed >= 0 && p.awayScore >= 0 && p.homeScore >= 0,
             WorldEditError::InvalidValue, "Invalid test game checkpoint");
     S::Query run(s.db,
@@ -363,6 +371,8 @@ void persistBufferedTestStep(Session &s, std::int64_t game, const WorldTestGameS
                  "r.ProviderKey=? AND r.State='RUNNING'",
                  {s.world, game, std::string(TestProvider)});
     require(run.row(), WorldEditError::InvalidValue, "No active test game");
+    const bool postseason = testIsPostseason(s, run.integer(5));
+    require(postseason || p.period <= 5, WorldEditError::InvalidValue, "Additional overtime requires a postseason fixture");
     const auto kickoff = run.text(), at = testTime(s, kickoff, p.elapsed);
     const auto event = run.integer(1), window = run.integer(2);
     S::Query old(s.db,
@@ -376,14 +386,13 @@ void persistBufferedTestStep(Session &s, std::int64_t game, const WorldTestGameS
                 (p.period == old.integer(1) + 1 && old.integer(2) == 0 && p.remaining == 900 &&
                  p.elapsed == old.integer(3)),
             WorldEditError::InvalidValue, "Invalid quarter or timing transition");
-    const bool clockFinal = (p.period == 4 && p.remaining == 0 && p.awayScore != p.homeScore) ||
-                            (p.period == 5 && (p.remaining == 0 || p.awayScore != p.homeScore));
+    const bool clockFinal = WorldTestStateCodec::clockFinal(p.period, p.remaining, p.awayScore, p.homeScore, postseason);
     require(p.final == (clockFinal && !p.untimedDownPending) &&
                 (!p.untimedDownPending || p.remaining == 0), WorldEditError::InvalidValue,
             "Invalid final game checkpoint");
-    if (p.period == 5 && old.integer(1) == 4)
-        S::run(s.db, "INSERT INTO GamePeriods VALUES(?,?,5,'OVERTIME','COUNTDOWN',900,'PFF_QUEUE_TEST_TIMING')",
-               {s.world, game});
+    if (p.period > 4 && p.period > old.integer(1))
+        S::run(s.db, "INSERT INTO GamePeriods VALUES(?,?,?,'OVERTIME','COUNTDOWN',900,'PFF_QUEUE_TEST_TIMING')",
+               {s.world, game, std::int64_t(p.period)});
     const auto claim =
         testClaim(s, game, p.generation - 1, p.elapsed,
                   WorldStorageHash::bytes(p.text + p.teamStatistics +

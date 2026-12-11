@@ -9,7 +9,7 @@
 namespace PffFormation
 {
 enum class Side { Offense, Defense };
-enum class Role { QB, RB, WR, TE, RC, RN, T, G, C, OL, DE, DT, DL, LB, CB, S, DB };
+enum class Role { QB, RB, WR, TE, SP, T, G, C, OL, DE, DT, DL, LB, CB, S, DB };
 enum class Placement { Illegal, Allowed, Preferred };
 enum class QuarterbackAlignment { Missing, UnderCenter, ShotgunTwo, ShotgunThree };
 

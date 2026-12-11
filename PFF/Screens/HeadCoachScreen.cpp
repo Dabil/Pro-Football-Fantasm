@@ -13,27 +13,31 @@ HeadCoachScreen::HeadCoachScreen(Assets::AssetLibrary& assets,
     std::function<bool(std::string_view)> dispatch,
     std::function<LoadedWorldContext()> context,
     LoadedWorldContext selectedWorld, std::int64_t teamSeasonId,
-    std::function<void(std::int64_t)> openFormationEditor)
+    std::function<void(std::int64_t)> openFormationEditor,
+    std::function<void(std::int64_t)> openDepthChart)
     : m_dispatch(std::move(dispatch)), m_context(std::move(context)),
       m_selectedWorld(std::move(selectedWorld)), m_teamSeasonId(teamSeasonId),
-      m_openFormationEditor(std::move(openFormationEditor))
+      m_openFormationEditor(std::move(openFormationEditor)), m_openDepthChart(std::move(openDepthChart))
 {
     const auto font = assets.loadBannerFontAsset("banner.ansi_shadow");
     if (font.success && font.hasFont())
         m_banner = BannerFactory::makeBanner(*font.asset.font, "Head Coach", PFF_Colors::ProFootballTitleColor);
 
     constexpr const char* labels[] = {
-        "Coaching Schedule", "Formation Editor", "Personnel Packages", "Play Editor", "Game Plan"
+        "Coaching Schedule", "Formation Editor", "Depth Chart", "Play Editor", "Game Plan"
     };
     for (std::size_t i = 0; i < m_controls.size(); ++i)
     {
         auto button = std::make_unique<Button>(labels[i]);
         m_controls[i] = button.get();
-        button->setEnabled(i == 1 && bool(m_openFormationEditor));
+        button->setEnabled((i == 1 && bool(m_openFormationEditor)) || (i == 2 && bool(m_openDepthChart)));
         m_root.addChild(std::move(button));
     }
     m_controls[1]->setActivationCallback([this](const ButtonActivationResult& result) {
         if (result.activated) m_formationPending = true;
+    });
+    m_controls[2]->setActivationCallback([this](const ButtonActivationResult& result) {
+        if (result.activated) m_depthChartPending = true;
     });
     auto back = std::make_unique<Button>("Return");
     m_return = back.get();
@@ -71,10 +75,11 @@ bool HeadCoachScreen::handleEvent(const Input::Event& event)
         if (dispatch) dispatch("nav:back");
         return true;
     }
-    if (m_formationPending)
+    if (m_formationPending || m_depthChartPending)
     {
+        const auto open = m_formationPending ? m_openFormationEditor : m_openDepthChart;
         m_formationPending = false;
-        const auto open = m_openFormationEditor;
+        m_depthChartPending = false;
         if (open && matchesSelection(currentWorld()))
         {
             m_root.resetFocus();
@@ -88,6 +93,7 @@ bool HeadCoachScreen::handleEvent(const Input::Event& event)
 void HeadCoachScreen::update(const Animation::TickEvent& event)
 {
     m_controls[1]->setEnabled(bool(m_openFormationEditor) && matchesSelection(currentWorld()));
+    m_controls[2]->setEnabled(bool(m_openDepthChart) && matchesSelection(currentWorld()));
     m_root.update(event);
 }
 
@@ -96,6 +102,7 @@ void HeadCoachScreen::draw(Surface& surface)
     const auto world = currentWorld();
     const bool active = matchesSelection(world);
     m_controls[1]->setEnabled(bool(m_openFormationEditor) && active);
+    m_controls[2]->setEnabled(bool(m_openDepthChart) && active);
 
     Composition::PageComposer page(surface.buffer());
     const auto frame = ContentControlFrameView::drawFrame(

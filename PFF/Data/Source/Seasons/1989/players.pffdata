@@ -6339,14 +6339,16 @@
   [RATING_PROFILE_END]
 [PLAYER_END]
 
+// 1989 opening roster correction: Paul Palmer was with Detroit before the October 17 Dallas trade.
+// The original PFF card ratings and source key are retained.
 [PLAYER_BEGIN]
   [SOURCE_LOCAL_KEY]PFF_1989_DALLAS_COWBOYS_PAUL_PALMER_26
   [FIRST_NAME]Paul
   [LAST_NAME]Palmer
-  [JERSEY]26
+  [JERSEY]25
   [POSITION]RB
-  [SOURCE_TEAM_CITY]Dallas
-  [SOURCE_TEAM_NICKNAME]Cowboys
+  [SOURCE_TEAM_CITY]Detroit
+  [SOURCE_TEAM_NICKNAME]Lions
   [INJURY]3
   [AGE]25
   [HEIGHT_INCHES]69

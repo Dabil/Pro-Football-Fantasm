@@ -85,6 +85,7 @@ private:
     void openGroundRules();
     void drawGroundRules(Composition::PageComposer& page);
     void refreshGroundRulesToggle();
+    void closeGameLevelDropdown(bool accept);
     void saveGroundRules();
 
     void beginDeleteLeague();
@@ -149,6 +150,8 @@ private:
     ContainerWidget m_groundRulesRoot;
     std::array<FormCheckBox*, GroundRules::keys.size()> m_groundRuleChecks{};
     TextInput* m_playClockSeconds = nullptr;
+    Button* m_gameLevelSelector = nullptr;
+    ListBox* m_gameLevelList = nullptr;
     Button* m_groundRulesToggle = nullptr;
     Button* m_groundRulesSave = nullptr;
     Button* m_groundRulesCancel = nullptr;

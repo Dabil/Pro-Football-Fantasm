@@ -107,6 +107,10 @@ struct GameTimeModel::Impl
     bool snapPrevented = false;
     std::map<std::string, int> teamPenaltyRatings;
     std::array<std::array<int, 2>, 3> timeouts{};
+    static int timeoutPeriod(int quarter)
+    {
+        return std::min((quarter - 1) / 2, 2);
+    }
     int timeoutTeam() const
     {
         return s.pendingKick >= 0 ? s.pendingKick : humanTeams[s.offense] ? s.offense : 1 - s.offense;
@@ -158,7 +162,7 @@ struct GameTimeModel::Impl
         return pbp.final({{"FinalAwayScore", std::to_string(s.teams[0].score())},
                          {"FinalHomeScore", std::to_string(s.teams[1].score())},
                          {"FinalPeriod", std::to_string(s.quarter)}, {"FinalClock", clockText(s.remaining)},
-                         {"EndReason", s.quarter == 5 && s.teams[0].score() != s.teams[1].score()
+                         {"EndReason", s.quarter > 4 && s.teams[0].score() != s.teams[1].score()
                                            ? "SUDDEN_DEATH" : "CLOCK_EXPIRED"}}, committedLog);
     }
     int dice(int sides, std::string_view purpose, std::string_view color = "")
@@ -647,7 +651,7 @@ struct GameTimeModel::Impl
     void points(int team, int value, std::string &log, const std::string &why)
     {
         pbp.action("SCORE", teamKeys[team], value, why);
-        s.teams[team].quarters[s.quarter - 1] += value;
+        s.teams[team].periodPoints(s.quarter) += value;
         s.spot = std::clamp(s.spot, 1, 99);
         s.lineToGain = std::max(s.lineToGain, s.spot);
         log += name(team) + " " + why + " (+" + std::to_string(value) + ").\n";
@@ -659,7 +663,7 @@ struct GameTimeModel::Impl
             if (resolveTry(team, log))
             {
                 pbp.action("EXTRA_POINT", teamKeys[team], 1);
-                ++s.teams[team].quarters[s.quarter - 1];
+                ++s.teams[team].periodPoints(s.quarter);
                 log += name(team) + " EXTRA POINT (+1).\n";
             }
         }
@@ -892,11 +896,8 @@ struct GameTimeModel::Impl
         if (spot < 100)
             return true;
         points(returnTeam, 6, log, "KICKOFF RETURN TOUCHDOWN");
-        if (s.quarter == 5)
-        {
-            s.final = true;
+        if (s.quarter > 4)
             return true;
-        }
         s.pendingKick = returnTeam;
         return true;
     }
@@ -931,7 +932,7 @@ struct GameTimeModel::Impl
     std::string stats() const
     {
         std::ostringstream o;
-        o << "Team | Q1 Q2 Q3 Q4 | Total | First downs | Rush att/yds | Pass cmp/att/yds | INT | Fumbles "
+        o << "Team | Q1 Q2 Q3 Q4 OT | Total | First downs | Rush att/yds | Pass cmp/att/yds | INT | Fumbles "
              "lost | Punts/yds | Sacks/yds\n";
         for (int t = 0; t < 2; ++t)
         {
@@ -1015,9 +1016,15 @@ struct GameTimeModel::Impl
             p.play = false;
             beginRecord("PERIOD_CHANGE");
             pbp.block("PERIOD_CHANGE", {{"QUARTER", std::to_string(s.quarter)}, {"CLOCK", clockText(s.remaining)}});
+            if (s.quarter > 5 && s.pendingKick < 0)
+                pbp.block("SERIES_CARRYOVER", {{"PossessionTeamKey", teamKeys[s.offense]},
+                    {"BallAtTeamKey", teamKeys[s.spot <= 50 ? s.offense : 1 - s.offense]},
+                    {"BallAtYardline", std::to_string(std::min(s.spot, 100 - s.spot))},
+                    {"Down", std::to_string(s.down)}, {"ToGo", std::to_string(s.lineToGain - s.spot)}});
             if (s.quarter == 5)
                 pbp.complete();
-            text = "=== QUARTER " + std::to_string(s.quarter) + " ===\n";
+            text = s.quarter > 4 ? "=== OVERTIME " + std::to_string(s.quarter - 4) + " ===\n"
+                                 : "=== QUARTER " + std::to_string(s.quarter) + " ===\n";
             // A kickoff opening a half or overtime starts a new sequence.
             if (onsideRekickUsed && (s.quarter == 3 || s.quarter == 5))
             {
@@ -1038,7 +1045,7 @@ struct GameTimeModel::Impl
         {
             extendedPlayClock = true;
             const int team = timeoutTeam();
-            ++timeouts[(s.quarter - 1) / 2][team];
+            ++timeouts[timeoutPeriod(s.quarter)][team];
             beginRecord("TIMEOUT");
             pbp.block("TEAM_TIMEOUT", {{"TeamKey", teamKeys[team]}, {"Period", std::to_string(s.quarter)}});
             pbp.action("TEAM_TIMEOUT", teamKeys[team], 0);
@@ -1092,7 +1099,7 @@ struct GameTimeModel::Impl
             // and overtime start a separate kickoff sequence.
             if (!s.remaining && (kickoffRekick || kickoffPenaltyPossession))
             {
-                const bool nextQuarter = s.quarter == 1 || s.quarter == 3;
+                const bool nextQuarter = s.quarter == 1 || s.quarter == 3 || (s.quarter > 4 && game.postseason);
                 const auto next = nextQuarter ? std::to_string(s.quarter + 1) : "";
                 if (kickoffRekick)
                 {
@@ -1497,7 +1504,7 @@ struct GameTimeModel::Impl
                             points(team, 6, detail, "TOUCHDOWN");
                         else if (s.spot <= 0)
                         {
-                            s.teams[defense].quarters[s.quarter - 1] += 2;
+                            s.teams[defense].periodPoints(s.quarter) += 2;
                             pbp.action("SAFETY", teamKeys[defense], 2);
                             safety = true;
                             detail += name(defense) + " SAFETY (+2).\n";
@@ -1588,8 +1595,6 @@ struct GameTimeModel::Impl
                 ((s.quarter == 2 && s.remaining <= 120) || (s.quarter == 4 && s.remaining <= 300));
             clockRunsAfterPlay = !lateOutOfBounds && !penaltyStopsClock && !fieldGoal && !punt && seconds == 40 && !scored &&
                 s.offense == team && s.remaining > 0;
-            if (s.quarter == 5 && scored)
-                s.final = true;
             if (scored && s.quarter < 5 && (s.remaining || s.quarter == 1 || s.quarter == 3) &&
                 !safety)
                 s.pendingKick = awayScored ? 0 : 1;
@@ -1600,6 +1605,9 @@ struct GameTimeModel::Impl
         // from the awarded spot. A prevented snap leaves the extension pending.
         const bool untimedAward = !s.remaining && (acceptedKickContact || puntFirstTouch || puntCatchInterference);
         s.untimedDownPending = untimedAward || (untimedDown && !p.play);
+        s.final = !s.untimedDownPending &&
+            WorldTestStateCodec::clockFinal(s.quarter, s.remaining, s.teams[0].score(), s.teams[1].score(),
+                                           game.postseason);
         if (untimedAward || (untimedDown && p.play))
         {
             pbp.block("UNTIMED_DOWN", {{"Played", untimedDown && p.play ? "1" : "0"},
@@ -1626,9 +1634,8 @@ struct GameTimeModel::Impl
                 if (s.quarter < 4)
                     gamePlan(s.quarter == 1 ? "END_Q1" : s.quarter == 2 ? "END_Q2" : "END_Q3");
                 pbp.block("PERIOD_END", {{"QUARTER", std::to_string(s.quarter)}});
-                text += "=== END QUARTER " + std::to_string(s.quarter) + " ===\n";
-                if (s.quarter == 5 || (s.quarter == 4 && s.teams[0].score() != s.teams[1].score()))
-                    s.final = true;
+                text += s.quarter > 4 ? "=== END OVERTIME " + std::to_string(s.quarter - 4) + " ===\n"
+                                      : "=== END QUARTER " + std::to_string(s.quarter) + " ===\n";
             }
         }
         if (s.final)
@@ -1724,8 +1731,10 @@ WorldEditResult<WorldTestMatchup> GameTimeModel::start(const WorldActor &actor, 
                 for (auto at = history.find(key); at != std::string::npos; at = history.find(key, at + key.size()))
                 {
                     const auto end = at + key.size();
-                    if (end < history.size() && history[end] >= '1' && history[end] <= '5')
-                        ++m->timeouts[(history[end] - '1') / 2][team];
+                    const auto period = history.substr(end, history.find('\n', end) - end);
+                    if (!period.empty() && period.find_first_not_of("0123456789") == std::string::npos &&
+                        period.front() != '0')
+                        ++m->timeouts[m->timeoutPeriod(number(period))][team];
                 }
             }
             constexpr std::string_view clockTag = "[GameClockRunning]";
@@ -1835,7 +1844,7 @@ int GameTimeModel::decisionClockBoundary() const
 bool GameTimeModel::canCallTimeout() const
 {
     if (playCalls().empty()) return false;
-    return m->timeouts[(m->s.quarter - 1) / 2][m->timeoutTeam()] < (m->s.quarter == 5 ? 2 : 3);
+    return m->timeouts[m->timeoutPeriod(m->s.quarter)][m->timeoutTeam()] < (m->s.quarter > 4 ? 2 : 3);
 }
 
 std::vector<PlayCall> GameTimeModel::playCalls() const

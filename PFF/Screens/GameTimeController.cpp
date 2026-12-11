@@ -23,7 +23,7 @@ std::vector<PffTest::State> replayStates(const std::vector<PffBroadcast::Play> &
             states.push_back(state);
             continue;
         }
-        state.quarter = std::clamp(PffBroadcast::number(field("QUARTER")), 1, 5);
+        state.quarter = std::max(PffBroadcast::number(field("QUARTER")), 1);
         const auto clock = field("CLOCK");
         const auto colon = clock.find(':');
         state.remaining = colon == std::string::npos ? PffBroadcast::number(clock)
@@ -41,7 +41,7 @@ std::vector<PffTest::State> replayStates(const std::vector<PffBroadcast::Play> &
         for (int team = 0; team < 2; ++team)
         {
             const int score = PffBroadcast::number(field(team == 0 ? "AWAY_SCORE" : "HOME_SCORE"));
-            state.teams[team].quarters[state.quarter - 1] += score - state.teams[team].score();
+            state.teams[team].periodPoints(state.quarter) += score - state.teams[team].score();
         }
         states.push_back(state);
 
@@ -76,7 +76,7 @@ std::vector<PffTest::State> replayStates(const std::vector<PffBroadcast::Play> &
                 auto &stats = state.teams[team];
                 const int yards = std::clamp(value, -state.spot, 100 - state.spot);
                 if (kind == "SCORE" || kind == "SAFETY" || kind == "EXTRA_POINT")
-                    stats.quarters[state.quarter - 1] += value;
+                    stats.periodPoints(state.quarter) += value;
                 else if (kind == "FIRST_DOWN")
                     ++stats.firstDowns;
                 else if (kind == "RUSH")

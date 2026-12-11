@@ -13,7 +13,7 @@ constexpr std::size_t offensiveLineSize = 9;
 bool isSkill(Role role)
 {
     return role == Role::RB || role == Role::WR || role == Role::TE ||
-        role == Role::RC || role == Role::RN;
+        role == Role::SP;
 }
 
 bool isLine(Role role)
@@ -97,11 +97,10 @@ Placement placement(Side side, std::size_t spot, Role role)
         const bool tight = label == "LTE" || label == "RTE";
         switch (role)
         {
-        case Role::RB:
-        case Role::RN: preferred = back; break;
+        case Role::RB: preferred = back; break;
         case Role::WR: preferred = !back && !tight; break;
         case Role::TE: preferred = tight; break;
-        case Role::RC: preferred = !back; break;
+        case Role::SP: preferred = true; break;
         default: break;
         }
     }

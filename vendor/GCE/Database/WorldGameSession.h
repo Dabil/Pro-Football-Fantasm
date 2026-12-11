@@ -25,6 +25,7 @@ struct WorldTestMatchup
     std::optional<WorldTestQueuedEvent> interruption;
     int pauseThrough = -1;
     WorldEditCommit commit;
+    bool postseason = false;
 };
 struct WorldTestGameStep
 {

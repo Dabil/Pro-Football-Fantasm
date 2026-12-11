@@ -7,6 +7,7 @@
 #include <iterator>
 #include <locale>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 
@@ -16,10 +17,11 @@ using namespace PffFormation;
 using Database = std::unique_ptr<sqlite3, decltype(&sqlite3_close)>;
 using Statement = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
 
-// Stored IDs are fixed by format version 1, independent of enum numbering.
-constexpr Role roles[] = {Role::QB, Role::RB, Role::WR, Role::TE, Role::RC, Role::RN,
+// Keep stored role IDs stable. IDs 4 and 5 belonged to the removed RC and RN roles.
+constexpr std::optional<Role> roles[] = {Role::QB, Role::RB, Role::WR, Role::TE, std::nullopt, std::nullopt,
     Role::T, Role::G, Role::C, Role::OL, Role::DE, Role::DT, Role::DL, Role::LB,
-    Role::CB, Role::S, Role::DB};
+    Role::CB, Role::S, Role::DB, Role::SP};
+constexpr std::size_t versionOneRoleCount = std::size(roles) - 1;
 
 void check(sqlite3* db, int result, int expected = SQLITE_OK)
 {
@@ -77,7 +79,7 @@ std::string encode(const WorldFormationBook& book)
 {
     std::ostringstream out;
     out.imbue(std::locale::classic());
-    out << "PFFFormationBook 1\n";
+    out << "PFFFormationBook 2\n";
     for (const auto& entry : book.entries)
     {
         out << (entry.draft.side() == Side::Offense ? 'O' : 'D') << ' '
@@ -100,8 +102,9 @@ std::vector<FormationBookEntry> decode(const std::string& value)
     input.imbue(std::locale::classic());
     std::string format;
     int version = 0;
-    if (!(input >> format >> version) || format != "PFFFormationBook" || version != 1)
+    if (!(input >> format >> version) || format != "PFFFormationBook" || (version != 1 && version != 2))
         throw std::runtime_error("Unsupported formation book format.");
+    const auto roleCount = version == 1 ? versionOneRoleCount : std::size(roles);
 
     std::vector<FormationBookEntry> entries;
     char side;
@@ -120,13 +123,13 @@ std::vector<FormationBookEntry> decode(const std::string& value)
             std::string label;
             std::size_t type = 0;
             unsigned rank = 0;
-            if (!(input >> row >> label >> type >> rank) || type >= std::size(roles))
+            if (!(input >> row >> label >> type >> rank) || type >= roleCount || !roles[type])
                 throw std::runtime_error("Invalid formation assignment.");
             const auto spot = std::find_if(board.begin(), board.end(), [&](const Spot& candidate) {
                 return candidate.row == row && candidate.label == label;
             });
             if (spot == board.end() ||
-                !draft.place({roles[type], rank}, static_cast<std::size_t>(spot - board.begin())) ||
+                !draft.place({*roles[type], rank}, static_cast<std::size_t>(spot - board.begin())) ||
                 draft.assignments().size() != i + 1)
                 throw std::runtime_error("Invalid or duplicate formation assignment.");
         }

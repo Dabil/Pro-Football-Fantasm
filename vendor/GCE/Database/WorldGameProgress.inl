@@ -50,7 +50,7 @@ WorldTestSavedState readTestProgress(Session &s, const WorldActor &actor, std::i
         s.db,
         "SELECT "
         "p.Generation,p.PeriodNo,p.RemainingSeconds,p.ElapsedSeconds,p.ResumeData,p.ContentHash,p.FormatKey,"
-        "p.FormatVersion,r.InputBindingsHash,g.AwayScore,g.HomeScore FROM GameExecutionCheckpoints p JOIN "
+        "p.FormatVersion,r.InputBindingsHash,g.AwayScore,g.HomeScore,g.WorldScheduledGameID FROM GameExecutionCheckpoints p JOIN "
         "GameRuns r ON r.WorldID=p.WorldID AND r.GameID=p.GameID JOIN Games g ON g.WorldID=r.WorldID AND "
         "g.GameID=r.GameID WHERE p.WorldID=? AND p.GameID=? ORDER BY p.Generation DESC LIMIT 1",
         {s.world, game});
@@ -68,6 +68,11 @@ WorldTestSavedState readTestProgress(Session &s, const WorldActor &actor, std::i
         throw Failure(WorldEditError::UnsupportedCodec, e.what());
     }
     const auto &g = result.game;
+    const bool postseason = testIsPostseason(s, q.integer(11));
+    require((g.quarter <= 5 || postseason) &&
+                (final || g.untimedDownPending ||
+                 !WorldTestStateCodec::clockFinal(g.quarter, g.remaining, g.teams[0].score(), g.teams[1].score(), postseason)),
+            WorldEditError::IntegrityFailure, "Saved state disagrees with fixture overtime rules");
     require(
         g.playOrdinal ==
             S::scalar(s.db,
@@ -219,7 +224,8 @@ WorldEditResult<WorldEditCommit> saveTestMatchup(const WorldActor &actor, std::i
         validateTestSnapshot(s, game, steps.back(), saved, false);
         if (pauseThrough >= 0)
         {
-            require(pauseThrough >= saved.game.elapsed && pauseThrough <= 4500,
+            require(pauseThrough >= saved.game.elapsed &&
+                        pauseThrough <= std::int64_t(saved.game.elapsed) + saved.game.remaining,
                     WorldEditError::InvalidValue, "Invalid interruption horizon");
             const auto boundary = testInterruption(s, game, pauseThrough);
             require(boundary && boundary->elapsedSeconds > saved.game.elapsed,

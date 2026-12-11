@@ -123,7 +123,11 @@ inline std::vector<std::string> narrate(const Play &play, const Teams &teams)
     const auto quarter = state("QUARTER");
     std::vector<std::string> lines;
     if (!quarter.empty())
-        lines.push_back((quarter == "5" ? "Overtime" : "Quarter " + quarter) + " | " + state("CLOCK"));
+    {
+        const int period = number(quarter);
+        lines.push_back((period > 4 ? "Overtime " + std::to_string(period - 4) : "Quarter " + quarter) +
+                        " | " + state("CLOCK"));
+    }
     if (!standalone && kind == "SCRIMMAGE")
     {
         const auto down = number(state("DOWN"));

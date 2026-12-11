@@ -3,6 +3,7 @@
 #include "App/LoadedWorldContext.h"
 #include "Assets/AssetLibrary.h"
 #include "Database/WorldFormationBook.h"
+#include "Database/WorldDepthChart.h"
 #include "Screens/Screen.h"
 #include "UI/Widgets/Button.h"
 #include "UI/Widgets/ContainerWidget.h"
@@ -40,6 +41,9 @@ private:
     std::function<LoadedWorldContext()> m_context;
     std::int64_t m_teamSeasonId;
     WorldFormationBook m_book;
+    WorldRosterLoadResult m_roster;
+    PffDepthChart::Orders m_depthOrders;
+    Point m_pointer{-1,-1};
     bool m_bookLoaded = false;
     std::function<void()> m_close;
     PffFormation::Draft m_draft{PffFormation::Side::Offense};

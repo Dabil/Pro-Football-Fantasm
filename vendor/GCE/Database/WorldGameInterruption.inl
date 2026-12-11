@@ -63,7 +63,7 @@ std::string testInterruptionKey(std::int64_t game)
 {
     return "GameTime.Interruption:" + std::to_string(game);
 }
-std::vector<WorldTestQueuedEvent> testQueuedEvents(Session &s, std::int64_t game)
+std::vector<WorldTestQueuedEvent> testQueuedEvents(Session &s, std::int64_t game, int through)
 {
     S::Query run(s.db, "SELECT KickoffUtc FROM GameRuns WHERE WorldID=? AND GameID=?", {s.world, game});
     require(run.row(), WorldEditError::InvalidValue, "Missing admitted game");
@@ -84,7 +84,7 @@ std::vector<WorldTestQueuedEvent> testQueuedEvents(Session &s, std::int64_t game
                "SeasonEventDefinitions d ON d.WorldID=i.WorldID AND d.DefinitionID=i.DefinitionID "
                "WHERE e.WorldID=? AND e.State='PENDING' AND e.KindKey<>'GAME_KICKOFF' AND "
                "e.StartsUtc<=? ORDER BY e.StartsUtc,e.DispatchPriority,k.PhaseCode,e.ScheduledWorldEventID",
-               {kickoff, s.world, testTime(s, kickoff, 4500)});
+               {kickoff, s.world, testTime(s, kickoff, through)});
     std::vector<WorldTestQueuedEvent> result;
     while (q.row())
     {
@@ -121,7 +121,7 @@ std::vector<WorldTestQueuedEvent> testQueuedEvents(Session &s, std::int64_t game
 }
 std::optional<WorldTestQueuedEvent> testInterruption(Session &s, std::int64_t game, int through)
 {
-    for (const auto &event : testQueuedEvents(s, game))
+    for (const auto &event : testQueuedEvents(s, game, through))
         if (event.elapsedSeconds <= through && !event.blocker.empty())
             return event;
     return {};

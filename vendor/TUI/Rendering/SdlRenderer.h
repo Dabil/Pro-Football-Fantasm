@@ -1,6 +1,8 @@
 #pragma once
 
 #include <memory>
+#include <string>
+#include <string_view>
 
 #include "Input/RawKeyboardSource.h"
 #include "Rendering/Diagnostics/RenderDiagnostics.h"
@@ -10,7 +12,7 @@
 class SdlRenderer final : public IRenderer
 {
 public:
-    explicit SdlRenderer(const StartupDiagnosticsContext& startup);
+    explicit SdlRenderer(const StartupDiagnosticsContext& startup, std::string_view windowTitle = {});
     ~SdlRenderer() override;
 
     bool initialize() override;
@@ -34,6 +36,7 @@ private:
     void reportStartup(const std::string& error);
 
     StartupDiagnosticsContext m_startup;
+    std::string m_windowTitle;
     RenderDiagnostics m_diagnostics;
     std::unique_ptr<State> m_state;
 };

@@ -24,6 +24,7 @@ struct WorldRosterPlayer
     std::optional<int> age, heightInches, weightPounds, injuryRating, gamesRemaining;
     std::vector<WorldRosterRating> ratings;
     std::vector<WorldRosterModifier> modifiers;
+    std::optional<int> skillPositionDepth;
 };
 struct WorldRosterLoadResult
 {

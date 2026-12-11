@@ -26,7 +26,7 @@ constexpr int PeriodColumnWidth = 4;
 
 std::string quarterLabel(int quarter)
 {
-    return quarter == 5 ? "Overtime" : "Quarter " + std::to_string(quarter);
+    return quarter > 4 ? "Overtime " + std::to_string(quarter - 4) : "Quarter " + std::to_string(quarter);
 }
 
 std::string clockText(int remaining)
@@ -153,7 +153,7 @@ Size ScoreboardView::artworkSummarySize(const Artwork &artwork, const GameTimeDi
 
 int ScoreboardView::boxScoreWidth(int quarter)
 {
-    return TeamColumnWidth + PeriodColumnWidth * (quarter == 5 ? 5 : 4);
+    return TeamColumnWidth + PeriodColumnWidth * (quarter > 4 ? 5 : 4);
 }
 
 void ScoreboardView::drawArtwork(ScreenBuffer &buffer, int x, int y, const TextObject &board,
@@ -252,7 +252,7 @@ void ScoreboardView::draw(Composition::PageComposer &page, const Rect &area,
         ++row;
         writeWrapped(situation, area.size.height - TableRows, redZoneText);
     }
-    const int periodCount = state.quarter == 5 ? 5 : 4;
+    const int periodCount = state.quarter > 4 ? 5 : 4;
     const int tableLeft = std::max(0, (area.size.width - boxScoreWidth(state.quarter)) / 2);
     const auto cell = [&](int cellRow, int offset, int width, std::string_view value, bool rightAligned) {
         const int left = tableLeft + offset;

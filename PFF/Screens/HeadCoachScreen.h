@@ -15,7 +15,8 @@ public:
         std::function<bool(std::string_view)> dispatch,
         std::function<LoadedWorldContext()> context,
         LoadedWorldContext selectedWorld, std::int64_t teamSeasonId,
-        std::function<void(std::int64_t)> openFormationEditor);
+        std::function<void(std::int64_t)> openFormationEditor,
+        std::function<void(std::int64_t)> openDepthChart);
 
     void onEnter() override;
     bool handleEvent(const Input::Event& event) override;
@@ -31,10 +32,12 @@ private:
     LoadedWorldContext m_selectedWorld;
     std::int64_t m_teamSeasonId;
     std::function<void(std::int64_t)> m_openFormationEditor;
+    std::function<void(std::int64_t)> m_openDepthChart;
     TextObject m_banner;
     ContainerWidget m_root;
     std::array<Button*, 5> m_controls{};
     Button* m_return = nullptr;
     bool m_formationPending = false;
+    bool m_depthChartPending = false;
     bool m_returnPending = false;
 };

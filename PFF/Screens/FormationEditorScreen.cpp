@@ -63,7 +63,7 @@ private:
 };
 constexpr std::pair<std::string_view, Role> roleNames[] = {
     {"QB", Role::QB}, {"RB", Role::RB}, {"WR", Role::WR}, {"TE", Role::TE},
-    {"RC", Role::RC}, {"RN", Role::RN}, {"T", Role::T}, {"G", Role::G},
+    {"SP", Role::SP}, {"T", Role::T}, {"G", Role::G},
     {"C", Role::C}, {"OL", Role::OL}, {"DE", Role::DE}, {"DT", Role::DT},
     {"DL", Role::DL}, {"LB", Role::LB}, {"CB", Role::CB}, {"S", Role::S}, {"DB", Role::DB}
 };
@@ -100,6 +100,14 @@ std::string roleLabel(RoleReference role)
     for (const auto& [name, type] : roleNames)
         if (role.type == type) return std::string(name) + std::to_string(role.rank);
     return {};
+}
+
+const WorldRosterPlayer* resolveRole(const WorldRosterLoadResult& roster,const PffDepthChart::Orders& orders,
+    RoleReference role)
+{
+    for(const auto& [name,type]:roleNames)
+        if(type==role.type)return PffDepthChart::resolve(roster.players,orders,std::string(name),role.rank);
+    return nullptr;
 }
 
 int lateralPosition(Side side, std::size_t index)
@@ -152,7 +160,7 @@ FormationEditorScreen::FormationEditorScreen(Assets::AssetLibrary& assets, Loade
     m_cancelDelete = addButton(m_deletePrompt, "No", Action::CancelDelete);
     auto role = std::make_unique<TextInput>();
     m_role = role.get();
-    role->setPlaceholder("Role, e.g. WR1 or RC3");
+    role->setPlaceholder("Role, e.g. WR1 or SP2");
     m_root.addChild(std::move(role));
 
     for (std::size_t i = 0; i < stockBoard(Side::Defense).size(); ++i)
@@ -195,6 +203,16 @@ void FormationEditorScreen::onEnter()
     catch (const std::exception& error)
     {
         m_message = std::string("Unable to load formations: ") + error.what();
+    }
+    try
+    {
+        m_roster=loadWorldRoster(m_world.databasePath,m_world.activeCompetitionSeasonId,m_teamSeasonId);
+        if(m_roster.success)m_depthOrders=PffDepthChart::load(m_world,m_teamSeasonId);
+    }
+    catch(const std::exception& error)
+    {
+        m_roster={};
+        if(m_message.empty())m_message=std::string("Unable to load the depth chart: ")+error.what();
     }
 }
 
@@ -325,7 +343,7 @@ void FormationEditorScreen::activateSpot(std::size_t spot)
     }
     const auto role = parseRole(m_role->text());
     if (role && m_draft.place(*role, spot)) m_message = "Role placed.";
-    else m_message = role ? "That placement is unavailable." : "Enter a role such as WR1 or LB2.";
+    else m_message = role ? "That placement is unavailable." : "Enter a role such as SP1, WR1, or LB2.";
 }
 
 void FormationEditorScreen::navigate(Action action)
@@ -415,6 +433,8 @@ void FormationEditorScreen::process(Action action)
 
 bool FormationEditorScreen::handleEvent(const Input::Event& event)
 {
+    if(const auto* mouse=event.asMouse())m_pointer=mouse->position;
+    else if(event.asKey()||event.asCommand())m_pointer={-1,-1};
     if (m_naming != Action::None && m_name->isFocused())
     {
         const auto* command = event.asCommand();
@@ -490,6 +510,7 @@ void FormationEditorScreen::draw(Surface& surface)
 
     const auto& board = stockBoard(m_draft.side());
     const auto selected = parseRole(m_role->text());
+    auto preview=selected;
     const int cell = std::max(1, content.size.width / 9);
     for (std::size_t i = 0; i < m_spots.size(); ++i)
     {
@@ -512,6 +533,9 @@ void FormationEditorScreen::draw(Surface& surface)
         const int y = 6 + (spot.row - 1) * 3;
         button.setBounds(bounds(content, x, y, cell, 3));
         button.setEnabled(y + 3 <= content.size.height);
+        if(assigned!=m_draft.assignments().end()&&button.isEnabled()&&
+            (m_pointer.x<0 ? button.isFocused() : button.bounds().contains(m_pointer.x,m_pointer.y)))
+            preview=assigned->second;
         auto style = boardStyle;
         if (selected)
         {
@@ -520,6 +544,13 @@ void FormationEditorScreen::draw(Surface& surface)
             else if (preference == Placement::Allowed) style = PFF_Colors::FormationAllowedColor;
         }
         styleButton(button, style.withDim(assigned == m_draft.assignments().end()));
+    }
+    if(preview&&m_roster.success&&boardArea.size.height>0)
+    {
+        const auto* player=resolveRole(m_roster,m_depthOrders,*preview);
+        const auto assignment=roleLabel(*preview)+"  "+(player?player->lastName+", "+player->firstName:"Unassigned");
+        page.writeLine(boardArea,0,TextClip::clipUtf8Text("Line of scrimmage   "+assignment,boardArea.size.width),
+            boardStyle.withUnderline(false));
     }
     if (!offense && boardArea.size.height > 10)
         page.writeLine(boardArea, 10,

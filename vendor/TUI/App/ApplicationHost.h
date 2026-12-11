@@ -32,7 +32,8 @@ public:
     explicit ApplicationHost(
         StartupRendererSelection rendererSelection,
         StartupValidationScreenPreference validationScreenSelection,
-        const StartupDiagnosticsContext& startupDiagnostics);
+        const StartupDiagnosticsContext& startupDiagnostics,
+        std::string_view sdlWindowTitle = {});
 
     virtual ~ApplicationHost();
 
@@ -100,6 +101,7 @@ private:
     StartupRendererSelection m_rendererSelection = StartupRendererSelection::Console;
     StartupValidationScreenPreference m_validationScreenStart = StartupValidationScreenPreference::ValidationStartFalse;
     StartupDiagnosticsContext m_startupDiagnostics{};
+    std::string m_sdlWindowTitle;
 
     std::unique_ptr<ScreenManager> m_screenManager;
     std::unique_ptr<IRenderer> m_renderer;

@@ -44,6 +44,7 @@ WorldRosterLoadResult loadWorldRoster(const std::filesystem::path& path,
             "AND (r.StartDateUtc IS NULL OR r.StartDateUtc<=?) AND (r.EndDateUtc IS NULL OR r.EndDateUtc>?) "
             "ORDER BY p.PositionCode,d.DepthSlot,p.WorldPlayerSeasonID",{team,season,now,now});
         std::set<std::int64_t> seen;
+        std::map<std::int64_t, std::size_t> skillPositionOrder;
         while(rows.row())
         {
             WorldRosterPlayer p;
@@ -56,7 +57,7 @@ WorldRosterLoadResult loadWorldRoster(const std::filesystem::path& path,
             p.rosterStatus=rows.text(7); p.healthStatus=rows.text(8); p.depth=static_cast<int>(rows.integer(10));
             if(!rows.null(9)) p.gamesRemaining=static_cast<int>(rows.integer(9));
             S::Query bio(core,"SELECT p.Age,p.HeightInches,p.WeightPounds,p.InjuryRating,d.YearsInLeague,"
-                "d.ExperienceOrigin,pr.PlayerRatingProfileID FROM Players p JOIN CoreRosterData d ON d.PlayerID=p.PlayerID "
+                "d.ExperienceOrigin,pr.PlayerRatingProfileID,d.SourceOrder FROM Players p JOIN CoreRosterData d ON d.PlayerID=p.PlayerID "
                 "JOIN PlayerRatingProfiles pr ON pr.PlayerID=p.PlayerID WHERE p.SourceLocalKey=? AND pr.CardType=?",
                 {rows.text(1),p.cardType});
             if(!bio.row()) throw WorldDatabaseException("Player card/experience profile is missing from preserved Core.");
@@ -70,8 +71,12 @@ WorldRosterLoadResult loadWorldRoster(const std::filesystem::path& path,
                 "WHERE WorldPlayerSeasonID=? AND (EffectiveUtc IS NULL OR EffectiveUtc<=?) "
                 "AND (EndUtc IS NULL OR EndUtc>?) ORDER BY ModifierID",{p.playerSeasonId,now,now});
             while(modifiers.row()) p.modifiers.push_back({modifiers.text(),modifiers.text(2),sqlite3_column_double(modifiers.statement,1)});
+            if(p.cardType=="SKILL_POSITION") skillPositionOrder.emplace(bio.integer(7),result.players.size());
             result.players.push_back(std::move(p));
         }
+        int skillPositionDepth=0;
+        for(const auto& entry:skillPositionOrder)
+            result.players[entry.second].skillPositionDepth=++skillPositionDepth;
         result.success=true;
     }
     catch(const std::exception& e) { result.players.clear();result.errorMessage=e.what(); }

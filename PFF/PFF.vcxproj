@@ -143,6 +143,7 @@
     <ClCompile Include="Screens\RosterScreen.cpp" />
     <ClCompile Include="Database\PFFDatabase.cpp" />
     <ClCompile Include="Database\WorldFormationBook.cpp" />
+    <ClCompile Include="Database\WorldDepthChart.cpp" />
     <ClCompile Include="Database\GameTimeModel.cpp" />
     <ClCompile Include="Database\Nfl1989PostseasonPairing.cpp" />
     <ClCompile Include="Database\Nfl1989PostseasonSeeding.cpp" />
@@ -187,6 +188,7 @@
     <ClInclude Include="Database\CoreTeamDataImport.inl" />
     <ClInclude Include="Database\PFFDatabase.h" />
     <ClInclude Include="Database\WorldFormationBook.h" />
+    <ClInclude Include="Database\WorldDepthChart.h" />
     <ClInclude Include="Database\CoreManifest.h" />
     <ClInclude Include="Database\LeagueSetup.h" />
     <ClInclude Include="Database\PFFChartImport.inl" />

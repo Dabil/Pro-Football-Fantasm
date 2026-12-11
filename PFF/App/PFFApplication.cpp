@@ -108,7 +108,7 @@ PFFApplication::PFFApplication(
     StartupRendererSelection rendererSelection,
     StartupValidationScreenPreference validationScreenSelection,
     const StartupDiagnosticsContext& startupDiagnostics)
-    : ApplicationHost(rendererSelection, validationScreenSelection, startupDiagnostics)
+    : ApplicationHost(rendererSelection, validationScreenSelection, startupDiagnostics, "Pro Football Fantasm")
     , m_validationScreenStart(validationScreenSelection)
 {
 }
@@ -217,6 +217,13 @@ void PFFApplication::openTeamScreen(const LoadedWorldContext& world,std::int64_t
                     screenManager().pushScreen(std::make_unique<FormationEditorScreen>(assetLibrary(), selected,
                         [this] { return loadedWorldContext(); }, team,
                         [this] { handlePffCommandId("nav:back"); }));
+                    requestRender();
+                },
+                [this, selected](std::int64_t team)
+                {
+                    screenManager().pushScreen(std::make_unique<RosterScreen>(assetLibrary(),
+                        [this](std::string_view command) { return handlePffCommandId(command); },
+                        [this] { return loadedWorldContext(); }, selected, team, RosterScreen::View::DepthChart));
                     requestRender();
                 }));
             requestRender();

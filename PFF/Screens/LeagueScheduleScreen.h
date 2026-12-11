@@ -53,6 +53,7 @@ private:
     void loadSchedule();
     void loadGameWindow();
     void beginGameWindow();
+    void selectNextGameWindowPage();
     void runBatch();
     std::string nextTeamKickoff() const;
     void continueGameWindow();
@@ -94,6 +95,7 @@ private:
     std::unique_ptr<PffTest::GameTimeModel> m_backgroundGame;
     bool m_returningFromGame = false;
     bool m_batchStopped = false;
+    bool m_waitingForWindowPageDraw = false;
 
     // Data belongs to the selected saved league and competition season.
     std::function<LoadedWorldContext()> m_loadedWorldContextProvider;

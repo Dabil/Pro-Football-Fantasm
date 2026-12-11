@@ -7,20 +7,35 @@
 
 namespace PffRoster
 {
+inline std::string linePosition(const std::string& p)
+{
+    if(p=="C"||p=="OC") return "C";
+    if(p=="G"||p=="OG"||p=="LG"||p=="RG") return "G";
+    if(p=="T"||p=="OT"||p=="LT"||p=="RT") return "T";
+    return {};
+}
+inline std::string defensivePosition(const std::string& p)
+{
+    if(p=="DE"||p=="LE"||p=="RE"||p=="LDE"||p=="RDE") return "DE";
+    if(p=="DT"||p=="NT"||p=="LDT"||p=="RDT") return "DT";
+    if(p=="CB"||p=="LCB"||p=="RCB") return "CB";
+    if(p=="S"||p=="FS"||p=="SS") return "S";
+    return {};
+}
 inline std::string group(const std::string& p)
 {
     if(p=="QB"||p=="WR"||p=="TE"||p=="K"||p=="P") return p;
     if(p=="RB"||p=="FB"||p=="HB"||p=="TB") return "RB";
-    if(p=="OL"||p=="C"||p=="G"||p=="T"||p=="OC"||p=="OG"||p=="OT"||
-        p=="LG"||p=="RG"||p=="LT"||p=="RT") return "OL";
+    if(p=="OL"||!linePosition(p).empty()) return "OL";
     // Combined source positions belong in OL only when every component does.
     // Grouping is for display/filtering; retain the original position/depth.
     const auto separator=p.find('-');
     if(separator!=std::string::npos&&group(p.substr(0,separator))=="OL"&&
         group(p.substr(separator+1))=="OL") return "OL";
-    if(p=="DL"||p=="DE"||p=="DT"||p=="NT"||p=="LE"||p=="RE"||p=="LDE"||p=="RDE"||p=="LDT"||p=="RDT") return "DL";
+    const auto defense=defensivePosition(p);
+    if(p=="DL"||defense=="DE"||defense=="DT") return "DL";
     if(p=="LB"||p=="ILB"||p=="OLB"||p=="MLB"||p=="LLB"||p=="RLB") return "LB";
-    if(p=="DB"||p=="CB"||p=="S"||p=="FS"||p=="SS"||p=="LCB"||p=="RCB") return "DB";
+    if(p=="DB"||defense=="CB"||defense=="S") return "DB";
     return "Other";
 }
 inline int groupOrder(const std::string& g)
@@ -49,7 +64,18 @@ inline bool matches(const WorldRosterPlayer& p,const std::string& filter)
     if(filter=="Injured") return status(p)!="OK";
     if(filter=="Offense") return groupOrder(g)<5;
     if(filter=="Defense") return g=="DL"||g=="LB"||g=="DB";
+    if(filter=="Pools") return g=="OL"||g=="DL"||g=="DB"||g=="WR"||g=="TE"||g=="RB";
     if(filter=="SP") return g=="WR"||g=="TE"||g=="RB";
+    if(filter=="C"||filter=="G"||filter=="T")
+    {
+        if(g!="OL") return false;
+        std::istringstream positions(p.position);
+        std::string position;
+        while(std::getline(positions,position,'-'))
+            if(linePosition(position)==filter)return true;
+        return false;
+    }
+    if(filter=="DE"||filter=="DT"||filter=="CB"||filter=="S") return filter==defensivePosition(p.position);
     return filter==g;
 }
 struct Column {std::string key,label,name;};

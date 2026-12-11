@@ -7,17 +7,16 @@
 #include "Utilities/Text/TextClip.h"
 #include "Utilities/Text/TextWrap.h"
 #include "Input/Event.h"
-#include <tuple>
 
 namespace
 {
-struct RosterCell {std::string text,help; int width=4;};
+struct RosterCell {std::string text,help; int width=4; bool rightAligned=false;};
 struct RosterRow {std::vector<RosterCell> cells; std::string title; bool heading=false; std::int64_t player=0;};
 const std::vector<RosterCell> common{
     {"POS","Position and depth slot",6},{"St","Player availability status",4},
     {"No","Jersey number",4},{"NAME","Last name, first name",24},
     {"YR","Years in league",4},{"Age","Player age",4},
-    {"Ht","Height in feet and inches",7},{"Wt","Weight in pounds",5},{"INJ","Injury rating",4}};
+    {"Ht","Height in feet and inches",7},{"Wt","Weight in pounds",5},{"INJ","Injury rating",4,true}};
 std::string optionalNumber(const std::optional<int>& v){return v?std::to_string(*v):"--";}
 }
 
@@ -50,7 +49,11 @@ public:
             int x=0;
             for(const auto& cell:row.cells)
             {
-                surface.buffer().writeString(x,y,TextClip::clipUtf8Text(cell.text,cell.width-1),
+                const int contentWidth=cell.width-1;
+                const auto text=TextClip::clipUtf8Text(cell.text,contentWidth);
+                const int offset=cell.rightAligned&&!row.heading
+                    ? contentWidth-TextClip::measureDisplayWidth(UnicodeConversion::utf8ToU32(text)) : 0;
+                surface.buffer().writeString(x+offset,y,text,
                     y==0?PFF_Colors::ScrollBoxHeading:style);
                 x+=cell.width;
             }
@@ -59,11 +62,15 @@ public:
 };
 
 RosterScreen::RosterScreen(Assets::AssetLibrary& assets,std::function<bool(std::string_view)> dispatch,
-    std::function<LoadedWorldContext()> context,LoadedWorldContext world,std::int64_t team)
-    :m_dispatch(std::move(dispatch)),m_context(std::move(context)),m_selected(std::move(world)),m_teamSeasonId(team)
+    std::function<LoadedWorldContext()> context,LoadedWorldContext world,std::int64_t team,View view)
+    :m_dispatch(std::move(dispatch)),m_context(std::move(context)),m_selected(std::move(world)),m_teamSeasonId(team),
+    m_view(view)
 {
+    const bool editing=m_view==View::DepthChart;
+    if(editing)m_filter=m_primary="Offense";
     const auto font=assets.loadBannerFontAsset("banner.ansi_shadow");
-    if(font.success&&font.hasFont())m_banner=BannerFactory::makeBanner(*font.asset.font,"Roster",PFF_Colors::ProFootballTitleColor);
+    if(font.success&&font.hasFont())m_banner=BannerFactory::makeBanner(*font.asset.font,
+        editing?"Depth Chart":"Roster",PFF_Colors::ProFootballTitleColor);
     auto list=std::make_unique<ScrollBox>();m_list=list.get();
     auto table=std::make_unique<RosterTable>();m_table=table.get();list->addChild(std::move(table));
     auto styles=list->styleSet();styles.normal=PFF_Colors::ScrollBoxContentArea;styles.focused=styles.normal;
@@ -74,7 +81,10 @@ RosterScreen::RosterScreen(Assets::AssetLibrary& assets,std::function<bool(std::
     auto controlStyles=controls->styleSet();
     controlStyles.normal=PFF_Colors::MainBackgroundColor;controlStyles.focused=controlStyles.normal;
     controls->setStyleSet(controlStyles);
-    for(const auto* label:{"All","Offense","Defense","Injured","QB","RB","WR","TE","OL","SP","DL","LB","DB"})
+    const auto labels=editing
+        ? std::vector<const char*>{"Offense","Defense","Pools","QB","RB","WR","TE","C","G","T","DE","DT","LB","CB","S","OL","SP","DL","DB"}
+        : std::vector<const char*>{"All","Offense","Defense","Injured","QB","RB","WR","TE","OL","SP","DE","DT","DL","LB","CB","S","DB"};
+    for(const auto* label:labels)
     {
         auto button=std::make_unique<Button>(label);
         button->setActivationCallback([this,label](const ButtonActivationResult& a){if(a.activated)choose(label);});
@@ -84,6 +94,20 @@ RosterScreen::RosterScreen(Assets::AssetLibrary& assets,std::function<bool(std::
     auto back=std::make_unique<Button>("Return");m_return=back.get();
     back->setActivationCallback([this](const ButtonActivationResult& a){if(a.activated)m_returnPending=true;});
     m_root.addChild(std::move(back));
+    if(editing)
+    {
+        auto addButton=[this](const char* label,auto action) {
+            auto button=std::make_unique<Button>(label);
+            auto* control=button.get();
+            control->setActivationCallback([action](const ButtonActivationResult& a){if(a.activated)action();});
+            m_root.addChild(std::move(button));
+            return control;
+        };
+        m_up=addButton("Up",[this]{reorder(-1);});
+        m_down=addButton("Down",[this]{reorder(1);});
+        m_save=addButton("Save",[this]{saveDepthChart();});
+        m_cancel=addButton("Cancel",[this]{m_returnPending=true;});
+    }
     m_root.setFocusedChild(*m_controls);
     m_controls->setFocusedChild(*m_filters.front().second);
 }
@@ -96,6 +120,7 @@ void RosterScreen::refresh()
         world.databasePath==m_display.databasePath&&world.activeCompetitionSeasonId==m_display.activeCompetitionSeasonId&&
         world.currentTimeUtc==m_display.currentTimeUtc&&world.dataRevision==m_display.dataRevision)return;
     m_display=world;m_checked=true;m_roster={};m_message.clear();
+    m_savedOrders.clear();m_draftOrders.clear();
     if(!world.hasActiveCompetitionSeason()||world.worldKey!=m_selected.worldKey||
         world.databasePath!=m_selected.databasePath||world.activeCompetitionSeasonId!=m_selected.activeCompetitionSeasonId)
         m_message="This team is unavailable in the active league and season.";
@@ -103,14 +128,19 @@ void RosterScreen::refresh()
     {
         m_roster=loadWorldRoster(world.databasePath,world.activeCompetitionSeasonId,m_teamSeasonId);
         if(!m_roster.success)m_message=m_roster.errorMessage;
-        else try {for(const auto& p:m_roster.players)PffRoster::status(p);}
+        else try
+        {
+            for(const auto& p:m_roster.players)PffRoster::status(p);
+            m_savedOrders=PffDepthChart::load(world,m_teamSeasonId);
+            m_draftOrders=m_savedOrders;
+        }
         catch(const std::exception& e){m_roster.success=false;m_message=e.what();m_roster.players.clear();}
     }
     rebuildRows();
 }
 void RosterScreen::choose(const std::string& filter)
 {
-    if(filter=="All"||filter=="Offense"||filter=="Defense"||filter=="Injured")
+    if(!PffDepthChart::isCategory(filter))
     {m_primary=filter;m_controls->viewport().scrollTo(0,0);}
     m_filter=filter;m_table->selected=0;m_mouse={-1,-1};
     rebuildRows();m_list->viewport().scrollTo(0,0);
@@ -118,13 +148,23 @@ void RosterScreen::choose(const std::string& filter)
 void RosterScreen::rebuildRows()
 {
     m_table->rows.clear();
+    m_orderedPlayers.clear();
     if(!m_roster.success)return;
-    std::vector<const WorldRosterPlayer*> visible;
-    for(const auto& p:m_roster.players)if(PffRoster::matches(p,m_filter))visible.push_back(&p);
-    std::sort(visible.begin(),visible.end(),[](auto a,auto b){
-        return std::make_tuple(PffRoster::groupOrder(PffRoster::group(a->position)),a->position,a->depth,a->lastName,a->firstName)<
-            std::make_tuple(PffRoster::groupOrder(PffRoster::group(b->position)),b->position,b->depth,b->lastName,b->firstName);});
-    const bool mixed=m_filter=="All"||m_filter=="Offense"||m_filter=="Defense"||m_filter=="Injured";
+    const bool editing=m_view==View::DepthChart;
+    const bool editCategory=editing&&PffDepthChart::isCategory(m_filter);
+    const bool skillPositions=m_filter=="SP";
+    m_orderedPlayers=PffDepthChart::orderPlayers(m_roster.players,m_filter,m_draftOrders);
+    const auto& visible=m_orderedPlayers;
+    std::map<std::int64_t,std::string> individualSlots;
+    for(const auto& [category,order]:m_draftOrders)
+    {
+        if(PffDepthChart::isPool(category))continue;
+        const auto ordered=PffDepthChart::orderPlayers(m_roster.players,category,m_draftOrders);
+        for(std::size_t i=0;i<ordered.size();++i)
+            if(PffDepthChart::individualCategory(*ordered[i])==category)
+                individualSlots.emplace(ordered[i]->playerSeasonId,category+std::to_string(i+1));
+    }
+    const bool mixed=!PffDepthChart::isCategory(m_filter);
     std::vector<PffRoster::Column> flatColumns;
     if(!mixed)
         for(const auto* p:visible)
@@ -132,12 +172,14 @@ void RosterScreen::rebuildRows()
                 if(std::none_of(flatColumns.begin(),flatColumns.end(),[&](const auto& value){return value.key==column.key;}))
                     flatColumns.push_back(column);
     auto first=common;
+    if(skillPositions||editCategory)first.front().help=m_filter+" depth slot";
     if(mixed)first.push_back({"Ratings","Ratings depend on the player card type",56});
     else for(const auto& column:flatColumns)first.push_back({column.label,column.name,4});
     m_table->rows.push_back({first,{},true,0});
     std::string previous;
-    for(const auto* p:visible)
+    for(std::size_t i=0;i<visible.size();++i)
     {
+        const auto* p=visible[i];
         const auto group=PffRoster::group(p->position);
         const auto columns=mixed?PffRoster::columns(*p):flatColumns;
         const auto section=group+" / "+p->cardType;
@@ -151,11 +193,15 @@ void RosterScreen::rebuildRows()
         auto cells=common;
         const auto status=PffRoster::status(*p);
         const auto height=p->heightInches?std::to_string(*p->heightInches/12)+"'-"+std::to_string(*p->heightInches%12)+"\"":"--";
-        const std::vector<std::string> values{p->position+std::to_string(p->depth),status,std::to_string(p->jersey),
+        const auto slot=individualSlots.find(p->playerSeasonId);
+        const auto position=skillPositions||editCategory
+            ? m_filter+std::to_string(PffDepthChart::rank(visible,m_filter,m_draftOrders,i))
+            : slot!=individualSlots.end() ? slot->second : p->position+std::to_string(p->depth);
+        const std::vector<std::string> values{position,status,std::to_string(p->jersey),
             p->lastName+", "+p->firstName,std::to_string(p->yearsInLeague),optionalNumber(p->age),height,
             optionalNumber(p->weightPounds),optionalNumber(p->injuryRating)};
         for(std::size_t i=0;i<cells.size();++i){cells[i].text=values[i];cells[i].help.clear();}
-        for(const auto& c:columns){const auto value=PffRoster::rating(*p,c);cells.push_back({value.first,value.second,4});}
+        for(const auto& c:columns){const auto value=PffRoster::rating(*p,c);cells.push_back({value.first,value.second,4,true});}
         m_table->rows.push_back({cells,{},false,p->playerSeasonId});
     }
     if(visible.empty())m_table->rows.push_back({{},"No players match this filter.",false,0});
@@ -181,6 +227,43 @@ void RosterScreen::rebuildRows()
             m_table->rows[row].cells[column].width=mixed&&row==0&&column==common.size()?ratingsWidth:widths[column];
     m_table->setBounds(Rect{Point{0,0},Size{m_table->width,static_cast<int>(m_table->rows.size())}});
     m_list->setContentSize(m_table->width,static_cast<int>(m_table->rows.size()));
+}
+bool RosterScreen::canReorder(int direction) const
+{
+    if(m_view!=View::DepthChart||!PffDepthChart::isCategory(m_filter)||!m_roster.success)return false;
+    const auto selected=std::find_if(m_orderedPlayers.begin(),m_orderedPlayers.end(),
+        [this](const auto* player){return player->playerSeasonId==m_table->selected;});
+    return selected!=m_orderedPlayers.end()&&(direction<0?selected!=m_orderedPlayers.begin():selected+1!=m_orderedPlayers.end());
+}
+void RosterScreen::reorder(int direction)
+{
+    if(!canReorder(direction))return;
+    std::vector<std::int64_t> order;
+    for(const auto* player:m_orderedPlayers)order.push_back(player->playerSeasonId);
+    const auto selected=std::find(order.begin(),order.end(),m_table->selected);
+    std::iter_swap(selected,selected+direction);
+    const auto original=PffDepthChart::orderPlayers(m_roster.players,m_filter,m_savedOrders);
+    if(std::equal(order.begin(),order.end(),original.begin(),original.end(),
+        [](auto id,const auto* player){return id==player->playerSeasonId;}))
+    {
+        const auto saved=m_savedOrders.find(m_filter);
+        if(saved==m_savedOrders.end())m_draftOrders.erase(m_filter);
+        else m_draftOrders[m_filter]=saved->second;
+    }
+    else m_draftOrders[m_filter]=std::move(order);
+    m_message.clear();
+    rebuildRows();revealPlayer();
+}
+void RosterScreen::saveDepthChart()
+{
+    if(!m_roster.success||m_savedOrders==m_draftOrders)return;
+    try
+    {
+        PffDepthChart::save(m_display,m_teamSeasonId,m_savedOrders,m_draftOrders);
+        m_savedOrders=m_draftOrders;
+        m_message="Depth chart saved.";
+    }
+    catch(const std::exception& error){m_message=error.what();}
 }
 void RosterScreen::revealPlayer()
 {
@@ -210,8 +293,11 @@ void RosterScreen::cycleFocus(int direction)
     std::vector<Widget*> order;
     if(m_roster.success)
         for(const auto& item:m_filters)if(item.second->isVisible())order.push_back(item.second);
-    order.push_back(m_return);
+    if(!m_cancel)order.push_back(m_return);
     if(m_roster.success)order.push_back(m_list);
+    for(auto* button:{m_up,m_down,m_save,m_cancel})
+        if(button&&button->isEnabled())order.push_back(button);
+    if(m_cancel)order.push_back(m_return);
     Widget* current=m_root.focusedChild();
     if(current==m_controls)current=m_controls->focusedChild();
     const auto found=std::find(order.begin(),order.end(),current);
@@ -220,7 +306,8 @@ void RosterScreen::cycleFocus(int direction)
         (static_cast<int>(found-order.begin())+direction+count)%count;
     auto* next=order[index];
     m_root.clearPointerState();
-    if(next==m_return||next==m_list)m_root.setFocusedChild(*next);
+    if(next==m_return||next==m_list||next==m_up||next==m_down||next==m_save||next==m_cancel)
+        m_root.setFocusedChild(*next);
     else
     {
         m_root.setFocusedChild(*m_controls);
@@ -270,12 +357,14 @@ void RosterScreen::draw(Surface& surface)
 {
     refresh();
     Composition::PageComposer page(surface.buffer());
-    const auto frame=ContentControlFrameView::drawFrame(page,m_banner,"Roster");
+    const bool editing=m_view==View::DepthChart;
+    const auto* title=editing?"Depth Chart":"Roster";
+    const auto frame=ContentControlFrameView::drawFrame(page,m_banner,title);
     const auto& content=frame.content;
     if(content.size.height>0)page.writeLine(content,0,TextClip::clipUtf8Text(
         m_roster.teamName+" - "+m_filter,content.size.width),PFF_Colors::TextHighlightColor);
     m_list->setVisible(m_roster.success);m_controls->setVisible(m_roster.success);
-    const int availableHeight=std::max(0,content.size.height-4);
+    const int availableHeight=std::max(0,content.size.height-(editing?8:4));
     const int listHeight=std::min(static_cast<int>(m_table->rows.size()),availableHeight);
     const bool verticalScroll=static_cast<int>(m_table->rows.size())>listHeight;
     const int listWidth=std::min(std::max(0,content.size.width-2),m_table->width+(verticalScroll?1:0));
@@ -287,7 +376,7 @@ void RosterScreen::draw(Surface& surface)
             Size{listWidth+2,listHeight+2}});
         page.drawPanel("RosterPanel",PFF_Colors::FormPanelColor,PFF_Colors::FormBorderColor,
             ObjectFactory::singleLineBorder());
-        page.writePanelTitle("RosterPanel",TextClip::clipUtf8Text(" Roster ",std::max(0,listWidth-2)),
+        page.writePanelTitle("RosterPanel",TextClip::clipUtf8Text(std::string(" ")+title+" ",std::max(0,listWidth-2)),
             PFF_Colors::FormPanelHeadingColor,3,0);
     }
     m_list->setVerticalScrollbarVisible(verticalScroll);
@@ -297,11 +386,13 @@ void RosterScreen::draw(Surface& surface)
     for(auto& item:m_filters)
     {
         const auto& label=item.first;
-        const bool primary=label=="All"||label=="Offense"||label=="Defense"||label=="Injured";
-        const bool offense=label=="QB"||label=="RB"||label=="WR"||label=="TE"||label=="OL"||label=="SP";
-        const bool show=primary||(m_primary=="Offense"&&offense)||(m_primary=="Defense"&&!offense);
+        const bool primary=!PffDepthChart::isCategory(label);
+        const bool offense=label=="QB"||label=="RB"||label=="WR"||label=="TE"||label=="C"||label=="G"||label=="T";
+        const bool pool=PffDepthChart::isPool(label);
+        const auto* group=pool&&editing?"Pools":offense||label=="OL"||label=="SP"?"Offense":"Defense";
+        const bool show=primary||m_primary==group;
         auto* b=item.second;b->setVisible(show);b->setEnabled(show);
-        if(show){b->setBounds(Rect{Point{1,y},Size{std::max(0,frame.controls.size.width-3),3}});y+=3;if(label=="Injured")++y;}
+        if(show){b->setBounds(Rect{Point{1,y},Size{std::max(0,frame.controls.size.width-3),3}});y+=3;if(label=="Injured"||label=="Pools")++y;}
         else b->setBounds(Rect{});
         b->setNormalStyle(label==m_filter?PFF_Colors::ButtonHoverColor:PFF_Colors::ButtonNormalColor);
         b->setFocusedStyle(PFF_Colors::ButtonHoverColor);b->setHoverStyle(PFF_Colors::ButtonHoverColor);
@@ -315,9 +406,32 @@ void RosterScreen::draw(Surface& surface)
     m_return->setBounds(PffLeagueFooter::returnBounds(frame.footer));
     m_return->setNormalStyle(PFF_Colors::ButtonNormalColor);m_return->setFocusedStyle(PFF_Colors::ButtonHoverColor);
     m_return->setHoverStyle(PFF_Colors::ButtonHoverColor);m_return->setPressedStyle(PFF_Colors::ButtonPressedColor);
+    if(editing)
+    {
+        const int buttonWidth=std::min(8,(content.size.width-3)/4);
+        const int stride=buttonWidth+1;
+        const int rowWidth=4*stride-1;
+        int x=content.position.x+(content.size.width-rowWidth)/2;
+        const int row=content.position.y+listHeight+3;
+        const bool show=m_roster.success&&availableHeight>0&&buttonWidth>=6;
+        m_up->setEnabled(show&&canReorder(-1));m_down->setEnabled(show&&canReorder(1));
+        m_save->setEnabled(show&&m_savedOrders!=m_draftOrders);
+        m_cancel->setEnabled(show);
+        for(auto* button:{m_up,m_down,m_save,m_cancel})
+        {
+            button->setBounds(show?Rect{Point{x,row},Size{buttonWidth,3}}:Rect{});
+            button->setVisible(show);
+            x+=stride;
+            button->setNormalStyle(PFF_Colors::ButtonNormalColor);
+            button->setFocusedStyle(PFF_Colors::ButtonHoverColor);
+            button->setHoverStyle(PFF_Colors::ButtonHoverColor);
+            button->setPressedStyle(PFF_Colors::ButtonPressedColor);
+            button->setDisabledStyle(PFF_Colors::ButtonNormalColor.withDim(true));
+        }
+    }
     ContentControlFrameView::drawFooter(page,frame.footer,m_display.isLoaded()?m_display.worldName:"No league loaded",
         m_display.isLoaded()?PffGameTime::formatGameTimeEastern(m_display.currentTimeUtc):"");
-    if(!m_message.empty()&&content.size.height>2)
+    if(!m_message.empty()&&!m_roster.success&&content.size.height>2)
     {
         // Wrap diagnostics so rebuild guidance remains readable in a narrow pane.
         const int width=std::max(1,content.size.width-2);
@@ -327,7 +441,9 @@ void RosterScreen::draw(Surface& surface)
     }
     if(content.size.height>1&&m_roster.success)
     {
-        const auto hint=TextClip::clipUtf8Text("Arrows/Page keys: scroll; hover headings or values for details.",content.size.width);
+        const auto hint=TextClip::clipUtf8Text(editing?
+            (!m_message.empty()?m_message:m_savedOrders!=m_draftOrders?"Unsaved changes":"Select a position and player to change the order.") :
+            "Arrows/Page keys: scroll; hover headings or values for details.",content.size.width);
         const int hintWidth=TextClip::measureDisplayWidth(UnicodeConversion::utf8ToU32(hint));
         surface.buffer().writeString(content.position.x+(content.size.width-hintWidth)/2,
             content.position.y+content.size.height-1,hint,PFF_Colors::TextHighlightColor);

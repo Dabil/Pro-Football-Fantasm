@@ -1,10 +1,14 @@
 // Isolated integration checks. All generated files are beneath bin/RosterTests.
 #include "Database/CoreManifest.h"
 #include "Database/RosterPresentation.h"
+#include "Database/WorldFormationBook.h"
 #include "GCE/Database/WorldDatabase.h"
 #include "GCE/Database/ClockTime.h"
 #include "GCE/Database/TeamDataSql.h"
 #include "Screens/RosterScreen.h"
+#include "Screens/FormationEditorScreen.h"
+#include "Screens/HeadCoachScreen.h"
+#include "Screens/GameTimeFormatting.h"
 #include "Screens/TeamScreen.h"
 #include "Rendering/Surface.h"
 #include "Rendering/Objects/TextObjectFactory.h"
@@ -15,6 +19,7 @@
 #include <chrono>
 #include <fstream>
 #include <iostream>
+#include <tuple>
 namespace fs=std::filesystem;
 namespace S=TeamDataSql;
 namespace
@@ -60,6 +65,18 @@ try
     }
     check(PffRoster::group("CB")=="DB"&&PffRoster::group("G-CB")!="OL"&&
         PffRoster::group("OG-")!="OL","OL aliases do not absorb defensive or incomplete position codes");
+    WorldRosterPlayer swingLineman;
+    swingLineman.position="OG-OT";
+    check(PffRoster::matches(swingLineman,"G")&&PffRoster::matches(swingLineman,"T")&&
+        PffRoster::matches(swingLineman,"OL")&&!PffRoster::matches(swingLineman,"C"),
+        "A multi-position lineman appears in each listed position and the OL pool");
+    for(const auto& [position,filter,pool]:std::vector<std::tuple<std::string,std::string,std::string>>{
+        {"LDE","DE","DL"},{"NT","DT","DL"},{"RCB","CB","DB"},{"FS","S","DB"}})
+    {
+        WorldRosterPlayer defender;defender.position=position;
+        check(PffRoster::matches(defender,filter)&&PffRoster::matches(defender,pool),
+            "Defensive aliases appear in position and pool filters");
+    }
     const auto root=fs::absolute(fs::path("bin/RosterTests")/std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(root);
     const auto sources=root/"Source";
@@ -137,6 +154,26 @@ try
     p=*first;p.position="WR";check(PffRoster::matches(p,"SP")&&p.depth==first->depth,"SP preserves identity");
     LoadedWorldContext context;context.loaded=true;context.databasePath=request.outputDatabase;context.worldKey=loaded.world.worldKey;
     context.activeCompetitionSeasonId=season;context.worldName="Roster fixture";context.currentTimeUtc=loaded.world.currentTimeUtc;
+    {
+        using namespace PffFormation;
+        Db db(request.outputDatabase);
+        const auto setting="PFF.FormationBook.Organization."+std::to_string(
+            S::scalar(db.p,"SELECT WorldOrganizationID FROM TeamSeasons WHERE TeamSeasonID=?",{team}));
+        S::Query seed(db.p,"INSERT INTO WorldSettings(WorldID,SettingKey,SettingValue) VALUES(1,?,?)",
+            {setting,std::string("PFFFormationBook 1\nO \"Legacy\" 1\n1 LT 6 1\n")});
+        check(!seed.row(),"Seed a version 1 formation book");
+        auto book=loadWorldFormationBook(context,team);
+        check(book.entries.size()==1&&book.entries.front().draft.assignments().at(2)==RoleReference{Role::T,1},
+            "Existing formation books retain their stored positional role IDs");
+        auto& draft=book.entries.front().draft;
+        check(draft.place({Role::SP,1},0)&&draft.place({Role::SP,2},16)&&
+            !draft.place({Role::SP,3},3)&&placement(Side::Defense,0,Role::SP)==Placement::Illegal,
+            "SP fits offensive skill spots only");
+        saveWorldFormationBook(context,team,book);
+        const auto saved=loadWorldFormationBook(context,team);
+        check(saved.snapshot->find("PFFFormationBook 2\n")==0&&
+            saved.entries.front().draft.assignments()==draft.assignments(),"SP assignments round-trip");
+    }
     Assets::AssetLibrary assets;bool back=false;
     // Validate all teams against their compiled source cards, including the
     // actual San Francisco OG/OT/OC regression. Do not alter genuine saves.
@@ -149,6 +186,23 @@ try
             const auto id=teams.integer();const auto key=teams.text(1);
             auto full=loadWorldRoster(request.outputDatabase,season,id);
             check(full.success&&full.players.size()==36,"Complete 36-player World roster for "+key);
+            S::Query sourceSkills(coreDb.p,"SELECT p.LastName,p.FirstName FROM Players p "
+                "JOIN CoreRosterData d USING(PlayerID) JOIN PlayerRatingProfiles pr USING(PlayerID) "
+                "JOIN TeamSeasons t ON t.TeamSeasonID=p.TeamSeasonID "
+                "WHERE t.TeamSeasonKey=? AND pr.CardType='SKILL_POSITION' ORDER BY d.SourceOrder",{key});
+            int skillRank=0;
+            while(sourceSkills.row())
+            {
+                ++skillRank;
+                const auto found=std::find_if(full.players.begin(),full.players.end(),[&](const auto& value){
+                    return value.skillPositionDepth==skillRank;
+                });
+                check(found!=full.players.end()&&found->lastName==sourceSkills.text()&&found->firstName==sourceSkills.text(1),
+                    "SP rank follows the source order for "+key);
+            }
+            check(std::count_if(full.players.begin(),full.players.end(),[](const auto& value){
+                return value.skillPositionDepth.has_value();
+            })==skillRank,"Only skill players have SP ranks for "+key);
             S::Query sourceLinemen(coreDb.p,"SELECT p.Position,p.LastName,p.FirstName FROM Players p "
                 "JOIN PlayerRatingProfiles pr USING(PlayerID) JOIN TeamSeasons t ON t.TeamSeasonID=p.TeamSeasonID "
                 "WHERE t.TeamSeasonKey=? AND pr.CardType='OFFENSIVE_LINEMAN' AND p.Position<>'CB'",{key});
@@ -279,19 +333,43 @@ try
             {Input::MouseEvent m;m.action=Input::MouseAction::Moved;m.position=playerName;screen.handleEvent(Input::Event::mouse(m));}
             check(render(screen,surface)==text,"Player identity data has no tooltip");
             const auto quickHeading=find(surface,"PQ",false);
+            const auto shortHeading=find(surface,"PS",false);
+            const auto quickRating=PffRoster::rating(*first,{"PASS_QUICK","PQ","Quick passing"}).first;
+            const auto rowStart=playerName.y*(surface.buffer().getWidth()+1);
+            const auto ratingStart=shortHeading.x-1-static_cast<int>(quickRating.size());
+            check(ratingStart>quickHeading.x&&
+                text.substr(rowStart+quickHeading.x,shortHeading.x-quickHeading.x)==
+                    std::string(ratingStart-quickHeading.x,' ')+quickRating+" ",
+                "Rating values are right-aligned with one space between columns");
             {Input::MouseEvent m;m.action=Input::MouseAction::Moved;m.position={quickHeading.x,playerName.y};screen.handleEvent(Input::Event::mouse(m));}
             check(render(screen,surface)==text,"Unmodified rating has no tooltip");
         }
     }
     click(screen,find(surface,"Defense"));text=render(screen,surface);
     check(headingCount(text)>1,"Defense retains profile subheadings");
-    for(const auto* label:{"DL","LB","DB"})
+    for(const auto* label:{"DE","DT","DL","LB","CB","S","DB"})
     {
         click(screen,find(surface,label));text=render(screen,surface);
         check(headingCount(text)==1&&text.find(" / ")==std::string::npos,std::string(label)+" has one heading and no profile subheading");
+        for(const auto& defender:roster.players)
+        {
+            if(!PffRoster::matches(defender,"Defense"))continue;
+            const bool visible=text.find(defender.lastName+", "+defender.firstName)!=std::string::npos;
+            check(visible==PffRoster::matches(defender,label),std::string(label)+" displays only matching defenders");
+        }
     }
     click(screen,find(surface,"Offense"));render(screen,surface);
     click(screen,find(surface,"SP"));text=render(screen,surface);check(text.find("QB3")==std::string::npos,"SP excludes QB");
+    const auto spPos=find(surface,"POS");
+    const auto sp1=find(surface,"SP1",false);
+    const auto sp2=find(surface,"SP2",false);
+    check(sp1.x==spPos.x&&sp2.x==spPos.x&&sp1.y==spPos.y+1&&sp2.y==sp1.y+1,
+        "SP filter displays shared depth in the POS column in order");
+    std::string spHeading;
+    for(int x=spPos.x;x<surface.buffer().getWidth()&&
+        surface.buffer().getDisplayStyle(x,spPos.y)==PFF_Colors::ScrollBoxHeading;++x)
+        spHeading+=static_cast<char>(surface.buffer().getDisplayGlyph(x,spPos.y));
+    check((" "+normalized(spHeading)+" ").find(" SP ")==std::string::npos,"SP filter has no separate SP column");
     {Input::MouseEvent m;m.action=Input::MouseAction::Moved;m.position=find(surface,"BSP",false);screen.handleEvent(Input::Event::mouse(m));}
     text=render(screen,surface);
     check(text.find("Breakaway speed")!=std::string::npos&&text.find("[BREAK_SPEED]")==std::string::npos,"Position heading tooltip uses readable name without bracketed key");
@@ -306,6 +384,109 @@ try
     text=render(screen,surface);check(text.find("Position and depth slot")!=std::string::npos,"Heading tooltip");
     click(screen,find(surface,"Return"));check(back,"Return dispatches Back");
     check(CoreManifest::bytes(request.outputDatabase)==worldBeforeUi,"UI reads do not mutate World");
+    {
+        using namespace PffDepthChart;
+        ScreenManager coachStack;
+        auto dispatch=[&](std::string_view command) {
+            if(command=="nav:back")coachStack.popScreen();
+            return true;
+        };
+        auto openChart=[&](std::int64_t id){
+            coachStack.pushScreen(std::make_unique<RosterScreen>(assets,dispatch,[&]{return context;},
+                context,id,RosterScreen::View::DepthChart));
+        };
+        coachStack.pushScreen(std::make_unique<HeadCoachScreen>(assets,dispatch,[&]{return context;},
+            context,team,std::function<void(std::int64_t)>{},openChart));
+        const auto* coach=coachStack.currentScreen();
+        auto activate=[&](const std::string& label,bool controlsOnly=true) {
+            auto& current=*coachStack.currentScreen();
+            render(current,surface);
+            click(current,find(surface,label,controlsOnly));
+        };
+        const auto* rb1=resolve(roster.players,{},"RB",1);
+        const auto* rb2=resolve(roster.players,{},"RB",2);
+        const auto* sp2Before=resolve(roster.players,{},"SP",2);
+        check(rb1&&rb2&&sp2Before,"Depth chart fixture has ranked backs and skills");
+        activate("Depth Chart");
+        check(coachStack.screenCount()==2,"Head Coach opens the Depth Chart");
+        const auto initial=render(*coachStack.currentScreen(),surface);
+        check(initial.find("Injured")==std::string::npos,"The editor omits the Injured filter");
+        const auto up=find(surface,"Up",false);
+        const auto down=find(surface,"Down",false);
+        const auto saveButton=find(surface,"Save",false);
+        const auto cancel=find(surface,"Cancel",false);
+        const auto backButton=find(surface,"Return");
+        const auto footerRow=surface.buffer().getHeight()-5;
+        const auto surfaceWidth=surface.buffer().getWidth();
+        const auto leagueLine=initial.substr((footerRow+1)*(surfaceWidth+1),surfaceWidth);
+        const auto clockLine=initial.substr((footerRow+2)*(surfaceWidth+1),surfaceWidth);
+        check(up.y==down.y&&down.y==saveButton.y&&saveButton.y==cancel.y&&
+            up.x<down.x&&down.x<saveButton.x&&saveButton.x<cancel.x,
+            "Depth Chart shows Up, Down, Save, Cancel in one row");
+        check(backButton.y>=footerRow&&backButton.x>cancel.x&&leagueLine.find(context.worldName)==2&&
+            clockLine.find(PffGameTime::formatGameTimeEastern(context.currentTimeUtc))==2,
+            "Depth Chart shows Return, league name, and clock in the shared footer");
+        const auto assertSlot=[&](const std::string& slot,const WorldRosterPlayer& player) {
+            render(*coachStack.currentScreen(),surface);
+            check(find(surface,slot,false).y==find(surface,player.lastName+", "+player.firstName,false).y,
+                slot+" displays the selected player in the correct row");
+        };
+        for(const auto* position:{"C","G","T"})
+        {
+            activate(position);
+            check(render(*coachStack.currentScreen(),surface).find(std::string(" - ")+position)!=std::string::npos,
+                std::string(position)+" opens from the Offense group");
+        }
+        activate("Defense");
+        activate("DT");
+        check(render(*coachStack.currentScreen(),surface).find(" - DT")!=std::string::npos,
+            "DT opens from the Defense group");
+        activate("Offense");
+        activate("RB");
+        activate(rb2->lastName+", "+rb2->firstName,false);
+        activate("Up",false);
+        assertSlot("RB1",*rb2);
+        check(load(context,team).empty(),"A staged move does not write to the World");
+        activate("Cancel",false);
+        check(coachStack.currentScreen()==coach&&load(context,team).empty(),"Cancel discards changes and returns");
+        activate("Depth Chart");
+        activate("RB");
+        assertSlot("RB1",*rb1);
+        activate(rb1->lastName+", "+rb1->firstName,false);
+        activate("Down",false);
+        assertSlot("RB2",*rb1);
+        activate("Pools");
+        activate("SP");
+        assertSlot("SP2",*sp2Before);
+        activate(sp2Before->lastName+", "+sp2Before->firstName,false);
+        activate("Up",false);
+        assertSlot("SP1",*sp2Before);
+        activate("Save",false);
+        const auto saved=load(context,team);
+        check(resolve(roster.players,saved,"RB",2)==rb1&&resolve(roster.players,saved,"SP",1)==sp2Before,
+            "Saved RB2 and SP1 resolve to the new players independently");
+        bool staleRejected=false;
+        try {save(context,team,{},saved);}
+        catch(const std::exception&) {staleRejected=true;}
+        check(staleRejected&&load(context,team)==saved,"A stale edit cannot overwrite saved orders");
+        activate("Return");
+        check(coachStack.currentScreen()==coach,"Footer Return opens the Head Coach screen");
+        activate("Depth Chart");
+        activate("RB");
+        assertSlot("RB2",*rb1);
+        activate("Pools");
+        activate("SP");
+        assertSlot("SP1",*sp2Before);
+        FormationEditorScreen formation(assets,context,[&]{return context;},team,[]{});
+        formation.onEnter();
+        render(formation,surface);
+        click(formation,find(surface,"Legacy"));
+        render(formation,surface);
+        Input::MouseEvent hover;hover.action=Input::MouseAction::Moved;hover.position=find(surface,"SP1",false);
+        formation.handleEvent(Input::Event::mouse(hover));
+        check(render(formation,surface).find("SP1  "+sp2Before->lastName+", "+sp2Before->firstName)!=std::string::npos,
+            "Formation preview resolves its saved SP1 role through the edited depth order");
+    }
     // The actual navigation stack must reveal the same caller instance.
     struct Caller final:Screen {void draw(Surface&)override{}};
     ScreenManager stack;auto caller=std::make_unique<Caller>();const auto* identity=caller.get();stack.pushScreen(std::move(caller));

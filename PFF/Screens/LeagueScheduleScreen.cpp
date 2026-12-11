@@ -131,6 +131,7 @@ void LeagueScheduleScreen::onExit()
     m_advancing=false;
     m_batchKickoff.clear();
     m_batchStopped=false;
+    m_waitingForWindowPageDraw = false;
     m_returningFromGame=false;
     m_scheduleCache.reset();
     m_LeagueScheduleTitleObject.clear();
@@ -186,6 +187,7 @@ bool LeagueScheduleScreen::handleEvent(const Input::Event& event)
 void LeagueScheduleScreen::update(const Animation::TickEvent& event)
 {
     refreshLeagueContext();
+    if (m_waitingForWindowPageDraw) return;
     if(!m_batchKickoff.empty() && !m_batchStopped) {runBatch();return;}
     if(m_advancing) continueGameWindow();
     m_root.update(event);
@@ -249,6 +251,7 @@ void LeagueScheduleScreen::draw(Surface& surface)
     m_scheduleCache = std::make_unique<Surface>();
     m_scheduleCache->buffer() = buffer;
     m_root.draw(surface);
+    m_waitingForWindowPageDraw = false;
 }
 
 void LeagueScheduleScreen::buildButtons()
@@ -354,7 +357,7 @@ void LeagueScheduleScreen::handleButtonActivation(
 
     if (result.commandId == "schedule:look_ahead")
     {
-        if (m_scheduleLoaded &&
+        if (!m_waitingForWindowPageDraw && m_scheduleLoaded &&
             m_currentWeekIndex + 1 < m_availableWeeks.size())
         {
             ++m_currentWeekIndex;
@@ -368,7 +371,7 @@ void LeagueScheduleScreen::handleButtonActivation(
 
     if (result.commandId == "schedule:look_back")
     {
-        if (m_scheduleLoaded && m_currentWeekIndex > 0)
+        if (!m_waitingForWindowPageDraw && m_scheduleLoaded && m_currentWeekIndex > 0)
         {
             --m_currentWeekIndex;
             m_scrollOffset = 0;
@@ -640,8 +643,32 @@ void LeagueScheduleScreen::beginGameWindow()
         m_batchKickoff = m_teamSeasonId ? nextTeamKickoff() : m_gameWindow.kickoffUtc;
         m_batchStopped = false;
     }
+    if (!m_teamSeasonId) selectNextGameWindowPage();
     m_scheduleCache.reset();
     updateNavigationButtons();
+}
+
+void LeagueScheduleScreen::selectNextGameWindowPage()
+{
+    if (m_batchKickoff.empty()) return;
+    const auto game = std::find_if(m_scheduleGames.begin(), m_scheduleGames.end(), [&](const auto& fixture)
+    {
+        return fixture.scheduledGameId && fixture.scheduledKickoffUtc == m_batchKickoff &&
+            (fixture.stage == "REGULAR" || fixture.stage == "POSTSEASON") &&
+            fixture.status != "FINAL" && fixture.status != "CANCELLED" &&
+            fixture.status != "CANCELED" && fixture.status != "VOID";
+    });
+    if (game == m_scheduleGames.end()) return;
+
+    const auto week = game->stage == "POSTSEASON" ? PostseasonPage : game->weekNumber;
+    if (week == currentWeek()) return;
+    const auto page = std::find(m_availableWeeks.begin(), m_availableWeeks.end(), week);
+    if (page == m_availableWeeks.end()) return;
+
+    m_currentWeekIndex = static_cast<std::size_t>(page - m_availableWeeks.begin());
+    m_scrollOffset = 0;
+    // The host updates before drawing, so defer admission until the new page has been drawn.
+    m_waitingForWindowPageDraw = true;
 }
 
 void LeagueScheduleScreen::runBatch()

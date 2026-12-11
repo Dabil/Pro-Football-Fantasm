@@ -59,7 +59,8 @@
     <ClCompile Include="Screens\Developer\XpSequenceDiagnosticsScreen.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="Database\PFFDatabase.cpp">
+    <ClCompile Include="Database\PFFDatabase.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="Database\WorldDepthChart.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="Database\WorldFormationBook.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -140,7 +141,8 @@
     </ClInclude>
     <ClInclude Include="Database\CoreTeamDataSchema.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="Database\CoreTeamDataImport.inl"><Filter>Header Files</Filter></ClInclude>
-    <ClInclude Include="Database\PFFDatabase.h">
+    <ClInclude Include="Database\PFFDatabase.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="Database\WorldDepthChart.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="Database\WorldFormationBook.h">
       <Filter>Header Files</Filter>
     </ClInclude>

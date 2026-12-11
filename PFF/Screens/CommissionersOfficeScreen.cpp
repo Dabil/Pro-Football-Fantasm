@@ -123,14 +123,36 @@ bool CommissionersOfficeScreen::handleEvent(const Input::Event& event)
 {
     if (m_groundRulesActive)
     {
+        const bool levelOpen = m_gameLevelList->isVisible();
         if (const auto* command = event.asCommand())
         {
             const auto code = command->command.code;
             if (code == Input::CommandCode::Cancel || code == Input::CommandCode::Back || code == Input::CommandCode::Close)
             {
-                m_groundRulesActive = false;
+                if (levelOpen) closeGameLevelDropdown(false);
+                else m_groundRulesActive = false;
                 return true;
             }
+            if (levelOpen && code == Input::CommandCode::Confirm)
+            {
+                closeGameLevelDropdown(true);
+                return true;
+            }
+            if (levelOpen && (code == Input::CommandCode::NextFocus || code == Input::CommandCode::PreviousFocus))
+                closeGameLevelDropdown(true);
+        }
+        const auto* mouse = event.asMouse();
+        if (levelOpen && mouse && mouse->button == Input::MouseButton::Left &&
+            (mouse->isPress() || mouse->isClick()))
+        {
+            const auto point = mouse->position;
+            if (m_gameLevelList->bounds().contains(point.x, point.y))
+            {
+                if (m_groundRulesRoot.handleEvent(event)) closeGameLevelDropdown(true);
+                return true;
+            }
+            if (!m_gameLevelSelector->bounds().contains(point.x, point.y))
+                closeGameLevelDropdown(false);
         }
         m_groundRulesRoot.handleEvent(event);
         return true;
@@ -659,6 +681,25 @@ void CommissionersOfficeScreen::buildWidgets()
         m_groundRulesRoot.addChild(std::move(button));
         return widget;
     };
+    m_gameLevelSelector = addGroundRulesButton("Generic v", [this] {
+        if (m_gameLevelList->isVisible())
+            closeGameLevelDropdown(false);
+        else
+        {
+            m_gameLevelList->setVisible(true);
+            m_gameLevelList->selectIndex(m_groundRules.gameLevel);
+            m_groundRulesRoot.clearPointerState();
+            m_groundRulesRoot.setFocusedChild(*m_gameLevelList);
+        }
+    });
+    styleButton(*m_gameLevelSelector, DropdownNormalStyle, DropdownFocusedStyle, DropdownHoverStyle, DropdownPressedStyle);
+    auto gameLevels = std::make_unique<ListBox>();
+    for (const auto* level : GroundRules::gameLevels) gameLevels->addItem(level);
+    styleList(*gameLevels, DropdownListNormalStyle, DropdownListFocusedStyle, DropdownListSelectedStyle,
+              DropdownListSelectedFocusedStyle);
+    gameLevels->setVisible(false);
+    m_gameLevelList = gameLevels.get();
+    m_groundRulesRoot.addChild(std::move(gameLevels));
     m_groundRulesToggle = addGroundRulesButton("Check All", [this] {
         const bool checked = std::any_of(m_groundRuleChecks.begin(), m_groundRuleChecks.end(),
             [](const auto* check) { return check->isVisible() && !check->checked(); });
@@ -1197,6 +1238,7 @@ void CommissionersOfficeScreen::openGroundRules()
     m_groundRulesContext = m_editContext;
     m_groundRulesRevision = options.value.revision;
     m_groundRules = GroundRules::resolve(options.value);
+    closeGameLevelDropdown(false);
     m_groundRulesError.clear();
     bool supported = false;
     for (std::size_t i = 0; i < m_groundRuleChecks.size(); ++i)
@@ -1211,7 +1253,6 @@ void CommissionersOfficeScreen::openGroundRules()
     m_playClockSeconds->setEnabled(m_groundRules.supported[GroundRules::PlayClock]);
     m_playClockSeconds->setText(std::to_string(m_groundRules.clockSeconds));
     m_groundRulesToggle->setVisible(supported);
-    m_groundRulesSave->setVisible(supported);
     refreshGroundRulesToggle();
     m_groundRulesRoot.resetFocus();
     m_groundRulesRoot.setFocusedChild(*m_groundRulesCancel);
@@ -1223,6 +1264,16 @@ void CommissionersOfficeScreen::refreshGroundRulesToggle()
     const bool allChecked = std::none_of(m_groundRuleChecks.begin(), m_groundRuleChecks.end(),
         [](const auto* check) { return check->isVisible() && !check->checked(); });
     m_groundRulesToggle->setLabel(allChecked ? "Uncheck All" : "Check All");
+}
+
+void CommissionersOfficeScreen::closeGameLevelDropdown(bool accept)
+{
+    if (accept)
+        if (const auto selection = m_gameLevelList->selectedIndex())
+            m_groundRules.gameLevel = *selection;
+    m_gameLevelList->setVisible(false);
+    m_gameLevelSelector->setLabel(std::string(GroundRules::gameLevels[m_groundRules.gameLevel]) + " v");
+    m_groundRulesRoot.setFocusedChild(*m_gameLevelSelector);
 }
 
 void CommissionersOfficeScreen::saveGroundRules()
@@ -1267,7 +1318,7 @@ void CommissionersOfficeScreen::drawGroundRules(PageComposer& page)
     const auto pane = page.resolveRegion("ContentPane");
     const int width = std::min(54, pane.size.width);
     const int rows = static_cast<int>(std::count(m_groundRules.supported.begin(), m_groundRules.supported.end(), true));
-    const int height = rows + 10;
+    const int height = std::max(rows + 10, 16);
     const Rect popup{Point{pane.position.x + std::max(0, (pane.size.width - width) / 2),
                            pane.position.y + std::max(0, (pane.size.height - height) / 2)}, Size{width, height}};
     page.createRegion("GroundRulesPopup", popup);
@@ -1279,15 +1330,28 @@ void CommissionersOfficeScreen::drawGroundRules(PageComposer& page)
         return Rect{Point{popup.position.x + x, popup.position.y + y}, Size{w, h}};
     };
     int row = 2;
+    const int ruleWidth = std::clamp(width - 4, 0, 22);
     for (auto* check : m_groundRuleChecks)
-        if (check->isVisible()) check->setBounds(box(2, row++, 22));
+    {
+        if (!check->isVisible())
+            continue;
+        check->setLeftAlignedWidth(ruleWidth);
+        check->setBounds(box(2, row++, ruleWidth));
+    }
+    const int levelX = 26;
+    const int levelWidth = std::max(0, width - levelX - 2);
+    page.writeLine(box(levelX, 2, levelWidth), 0, "Game Level", PFF_Colors::FormPanelHeadingColor);
+    m_gameLevelSelector->setBounds(box(levelX, 3, levelWidth));
+    m_gameLevelList->setBounds(box(levelX, 4, levelWidth, static_cast<int>(GroundRules::gameLevels.size())));
+    if (m_groundRules.gameLevel != 0)
+        page.writeLine(box(levelX, 9, levelWidth), 0, "Gameplay uses Generic.", PFF_Colors::FormPanelHeadingColor);
     if (m_playClockSeconds->isVisible())
     {
         page.writeLine(box(2, row, 25), 0, "Play clock (seconds)", PFF_Colors::FormPanelHeadingColor);
         m_playClockSeconds->setBounds(box(26, row, 12));
     }
     if (!rows)
-        page.writeLine(box(2, 2, width - 4), 0, "This ruleset has no supported Ground Rules.", PFF_Colors::FormPanelHeadingColor);
+        page.writeLine(box(2, 2, ruleWidth), 0, "No Ground Rules.", PFF_Colors::FormPanelHeadingColor);
     const auto errors = wrapText(m_groundRulesError, std::max(1, width - 4));
     for (std::size_t i = 0; i < errors.size() && i < 2; ++i)
         page.writeLine(box(2, height - 6 + static_cast<int>(i), width - 4), 0, errors[i], PFF_Colors::FormPanelHeadingColor);

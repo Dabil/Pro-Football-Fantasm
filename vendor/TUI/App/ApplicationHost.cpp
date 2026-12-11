@@ -69,10 +69,12 @@ namespace
 ApplicationHost::ApplicationHost(
     StartupRendererSelection rendererSelection,
     StartupValidationScreenPreference validationScreenSelection,
-    const StartupDiagnosticsContext& startupDiagnostics)
+    const StartupDiagnosticsContext& startupDiagnostics,
+    std::string_view sdlWindowTitle)
     : m_rendererSelection(rendererSelection)
     , m_validationScreenStart(validationScreenSelection)
     , m_startupDiagnostics(startupDiagnostics)
+    , m_sdlWindowTitle(sdlWindowTitle)
 {
 }
 
@@ -508,7 +510,7 @@ bool ApplicationHost::initializeRenderer()
     if (m_rendererSelection == StartupRendererSelection::Sdl)
     {
 #if defined(_M_X64)
-        auto sdl = std::make_unique<SdlRenderer>(m_startupDiagnostics);
+        auto sdl = std::make_unique<SdlRenderer>(m_startupDiagnostics, m_sdlWindowTitle);
         if (!sdl->initialize())
         {
             return false;

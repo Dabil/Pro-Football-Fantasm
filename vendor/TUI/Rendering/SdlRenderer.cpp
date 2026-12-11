@@ -809,8 +809,9 @@ private:
     State& m_state;
 };
 
-SdlRenderer::SdlRenderer(const StartupDiagnosticsContext& startup)
+SdlRenderer::SdlRenderer(const StartupDiagnosticsContext& startup, std::string_view windowTitle)
     : m_startup(startup)
+    , m_windowTitle(windowTitle.empty() ? "TUI (SDL)" : windowTitle)
 {
     m_diagnostics.setEnabled(true);
 }
@@ -847,7 +848,7 @@ bool SdlRenderer::initialize()
         return false;
     }
     state->videoInitialized = true;
-    if (!state->create("TUI (SDL)", 1024, 720,
+    if (!state->create(m_windowTitle.c_str(), 1024, 720,
         SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_MAXIMIZED,
         &state->window, &state->renderer))
     {
